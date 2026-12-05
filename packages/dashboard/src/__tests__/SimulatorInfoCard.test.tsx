@@ -10,7 +10,7 @@
 // focus row, fps row, and the persistent `role="status"` region.
 
 import { describe, it, expect } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { SimulatorInfoCard } from '@/components/device/shared/SimulatorInfoCard'
@@ -138,5 +138,27 @@ describe('SimulatorInfoCard — whether steps are being captured (#1125)', () =>
   it('shows nothing when the relay does not say', () => {
     render(<SimulatorInfoCard {...healthy()} />)
     expect(screen.queryByRole('img', { name: /capturing steps/i })).toBeNull()
+  })
+})
+
+describe('Resizable simulator tools', () => {
+  it('keeps the network tools in the status card while resizing it with the keyboard', async () => {
+    const user = userEvent.setup()
+    render(<SimulatorInfoCard {...healthy()} networkInspector={<input aria-label="URL filter" />} />)
+    const panel = screen.getByRole('region', { name: 'Simulator tools' })
+    const handle = screen.getByRole('button', { name: 'Resize simulator tools' })
+    const traffic = within(panel).getByRole('tab', { name: 'Network traffic' })
+    const logs = within(panel).getByRole('tab', { name: 'App logs' })
+    await user.click(traffic)
+    await user.type(screen.getByRole('textbox', { name: 'URL filter' }), '/todos/')
+    await user.click(logs)
+    expect(screen.getByRole('tabpanel', { name: 'App logs' })).toBeVisible()
+    await user.click(traffic)
+    expect(screen.getByRole('textbox', { name: 'URL filter' })).toHaveValue('/todos/')
+    expect(panel).toContainElement(screen.getByText('Focus'))
+    handle.focus()
+    await user.keyboard('{ArrowRight}{ArrowDown}')
+    expect(panel.style.width).toBe('504px')
+    expect(panel.style.height).toBe('664px')
   })
 })

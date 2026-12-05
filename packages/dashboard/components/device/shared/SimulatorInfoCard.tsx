@@ -10,6 +10,8 @@ import { shouldAutoShowPerfNotice, PERF_NOTICE_KEY } from '@/lib/perfNotice';
 import type { BootRefusalReason } from '@tapflowio/protocol';
 import { AppLogViewer } from './AppLogViewer';
 import type { AppLogFeed } from '@/lib/appLogs';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ResizableSimulatorTools } from './ResizableSimulatorTools';
 
 // init wizard와 같은 프로파일 용어로 — 디코더 jargon(WebCodecs/WASM) 대신.
 const MODE_LABEL: Record<string, string | null> = {
@@ -19,6 +21,7 @@ const MODE_LABEL: Record<string, string | null> = {
 };
 
 interface SimulatorInfoCardProps {
+  networkInspector?: React.ReactNode;
   joined: boolean;
   fps: number;
   appLogFeed?: AppLogFeed;
@@ -38,6 +41,7 @@ interface SimulatorInfoCardProps {
    *  same one-sentence English copy instead of each viewer shipping its own overlay. */
   decoderUnsupported: boolean;
   keyboardActive: boolean;
+  onFocusDevice?: () => void;
   /** The relay is holding this session open while its agent is gone (#426). Outranks every other
    *  status: the rest describe a device this viewer cannot currently reach. */
   agentAway?: boolean;
@@ -102,19 +106,34 @@ export function SimulatorInfoCard(props: SimulatorInfoCardProps) {
     }
   };
 
-  return (
-    <div className="w-[300px] shrink-0 mt-3 rounded-xl border bg-background p-3.5 flex flex-col gap-3">
+  const focusClass = cn(CHIP, keyboardActive && 'text-emerald-500');
+  const focusContent = (
+    <>
+      <ScanLine className="h-3.5 w-3.5 shrink-0" />
+      <span>Focus</span>
+      {/* Styled like the fps cell's `· Active` / `· Idle`, so the card has one look for a state word. */}
+      <span aria-hidden="true" className="text-muted-foreground/60">·</span>
+      <span className={keyboardActive ? 'text-emerald-500' : 'text-muted-foreground/60'}>{keyboardActive ? 'On' : 'Off'}</span>
+      {props.onFocusDevice && <kbd className="ml-auto">F6</kbd>}
+    </>
+  );
+  const appLogs = joined && props.appLogFeed && (
+    <AppLogViewer feed={props.appLogFeed} supported={props.appLogsSupported ?? false} tabbed={!!props.networkInspector} />
+  );
+  const content = (
+    <>
       <div className="grid grid-cols-2 gap-2.5">
         {/* The state is a word, not only the colour (#747, WCAG 1.4.1): emerald against grey was the whole
             difference, which anyone who cannot separate those two colours, or who hears the card, could not
             read. */}
-        <div className={cn(CHIP, keyboardActive && 'text-emerald-500')}>
-          <ScanLine className="h-3.5 w-3.5 shrink-0" />
-          <span>Focus</span>
-          {/* Styled like the fps cell's `· Active` / `· Idle`, so the card has one look for a state word. */}
-          <span aria-hidden="true" className="text-muted-foreground/60">·</span>
-          <span className={keyboardActive ? 'text-emerald-500' : 'text-muted-foreground/60'}>{keyboardActive ? 'On' : 'Off'}</span>
-        </div>
+        {props.onFocusDevice ? (
+          <button type="button" className={focusClass} onClick={props.onFocusDevice}
+            aria-keyshortcuts="F6" aria-pressed={keyboardActive}
+            aria-label="Focus device keyboard. F6 switches between the device and simulator tools."
+            title="Focus device keyboard (F6 switches between device and tools)">
+            {focusContent}
+          </button>
+        ) : <div className={focusClass}>{focusContent}</div>}
         {props.capturingSteps !== undefined && (
           // A different look from the screen recording's red dot on purpose: this records steps, not video. Worded like
           // Focus beside it, short enough for its half of the card: "Not capturing steps" wrapped and broke the grid.
@@ -191,9 +210,9 @@ export function SimulatorInfoCard(props: SimulatorInfoCardProps) {
 
       {/* Below the status line and outside it: that region announces each sentence, and a log would be read out line
           by line. No handler ref, no viewer (a caller with no log feed). */}
-      {joined && props.appLogFeed && (
-        <AppLogViewer feed={props.appLogFeed} supported={props.appLogsSupported ?? false} />
-      )}
+      {props.networkInspector
+        ? <SimulatorToolTabs network={props.networkInspector} logs={appLogs} />
+        : appLogs}
 
       {props.servicesOff && (
         <p className="text-[12px] text-muted-foreground leading-relaxed break-words">
@@ -205,6 +224,26 @@ export function SimulatorInfoCard(props: SimulatorInfoCardProps) {
       )}
 
       <PerformanceModeNotice open={noticeOpen} onOpenChange={handleNoticeOpenChange} />
-    </div>
+    </>
+  );
+  return props.networkInspector
+    ? <ResizableSimulatorTools>{content}</ResizableSimulatorTools>
+    : <div className="w-[300px] shrink-0 mt-3 rounded-xl border bg-background p-3.5 flex flex-col gap-3">{content}</div>;
+}
+
+function SimulatorToolTabs({ network, logs }: { network: React.ReactNode; logs: React.ReactNode }) {
+  const [visitedNetwork, setVisitedNetwork] = useState(false);
+  return (
+    <Tabs defaultValue="logs" onValueChange={tab => { if (tab === 'network') setVisitedNetwork(true); }}>
+      <TabsList aria-label="Simulator tools" className="grid grid-cols-2">
+        <TabsTrigger value="logs">App logs</TabsTrigger>
+        <TabsTrigger value="network">Network traffic</TabsTrigger>
+      </TabsList>
+      <TabsContent value="logs">{logs}</TabsContent>
+      {/* The capture belongs to the session. Switching views keeps its subscription and filters alive. */}
+      <TabsContent value="network" forceMount={visitedNetwork || undefined} className="data-[state=inactive]:hidden">
+        {network}
+      </TabsContent>
+    </Tabs>
   );
 }

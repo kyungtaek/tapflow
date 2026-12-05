@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, act } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { BrowserInbound } from '@/lib/types'
 
 // The browser half of the app-command correlation, which shipped with none of this. That is a documented
@@ -57,10 +58,12 @@ describe('DeviceViewer only acts on app-command replies it asked for', () => {
 
   it('subscribes from the holder after its build is installed and clears on agent loss', async () => {
     live(7, true, ['network-inspection'])
-    expect(screen.queryByRole('button', { name: 'Network traffic' })).toBeNull()
+    expect(screen.queryByRole('tab', { name: 'Network traffic' })).toBeNull()
     act(() => { deliver!({ type: 'app:install-done', sessionId: 'mine', requestId: sentId('app:install') }) })
-    act(() => { screen.getByRole('button', { name: 'Network traffic' }).click() })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('tab', { name: 'Network traffic' }))
     const requestId = sentId('network:subscribe')
+    await user.click(screen.getByRole('tab', { name: 'App logs' }))
     act(() => {
       deliver!({ type: 'network:started', sessionId: 'mine', requestId, watchId: 'current' })
       deliver!({ type: 'network:entry', sessionId: 'mine', watchId: 'current', entry: {
@@ -68,6 +71,7 @@ describe('DeviceViewer only acts on app-command replies it asked for', () => {
         requestHeaders: {}, responseHeaders: {}, status: 200, responseBody: 'from the simulator',
       } })
     })
+    await user.click(screen.getByRole('tab', { name: 'Network traffic' }))
     const row = await screen.findByRole('button', { name: /example.test/ })
     act(() => row.click())
     expect(screen.getByText('from the simulator')).toBeVisible()

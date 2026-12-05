@@ -7,4 +7,4 @@
 "@tapflowio/mcp-server": patch
 ---
 
-Add an optional HTTP inspector for iOS Simulator manual QA sessions, with an Admin setting, bounded request history and HAR export.
+Add an optional HTTP inspector to the resizable simulator tools panel for iOS manual QA sessions, with an Admin setting, bounded request history and HAR export.

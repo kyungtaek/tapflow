@@ -17,7 +17,6 @@ describe('session network inspector', () => {
     const row: NetworkInspectionEntry = { id: 'id', startedAt: '2026-12-05T00:00:00Z', method: 'GET',
       url: 'https://example.test/probe', status: 200, requestHeaders: {}, responseHeaders: {} }
     render(<NetworkInspector sessionId="s" send={send} listen={listen} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Network traffic' }))
     const requestId = latestRequest()
     deliver({ type: 'network:started', sessionId: 's', watchId: 'old', requestId })
     deliver({ type: 'network:entry', sessionId: 's', watchId: 'old', entry: row })

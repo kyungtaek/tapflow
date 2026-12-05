@@ -327,7 +327,7 @@ function QASessionPage() {
     <div className="flex h-full min-h-0 gap-6 p-6">
       <div className="flex flex-col gap-3 flex-1 min-w-0 min-h-0">
         {/* -ml-1 pl-1: 좌측 ring 클리핑 방지 / -mr-4 pr-4: 스크롤바 마진 영역으로 분리 */}
-        <div ref={listRef} className="flex-1 min-h-0 overflow-auto -ml-1 pl-1 -mr-4 pr-4">
+        <div ref={listRef} className="[container-type:inline-size] flex-1 min-h-0 overflow-auto -ml-1 pl-1 -mr-4 pr-4">
           {!activeSessionId && (waitStep || interrupted.length > 0) && (
             <div data-resume-notices className="flex flex-col gap-2 pb-5">
               {waitStep && (

@@ -66,9 +66,11 @@ CI Mac에서 **시스템 설정 → 네트워크 → 사용 중인 연결 → �
    ditto -c -k --norsrc --keepParent "/실제/빌드/경로/MyApp.app" "$HOME/MyApp.app.zip"
    ```
 
-3. 올린 빌드에서 **Start QA**를 누르고 회사 CI Mac과 2단계의 Simulator를 선택한다. 앱을 설치한 뒤 기기 화면 아래 **Network traffic**을 열어 **Listening for requests**를 확인한다.
+3. 올린 빌드에서 **Start QA**를 누르고 회사 CI Mac과 2단계의 Simulator를 선택한다. 앱을 설치한 뒤 시뮬레이터 오른쪽 도구 패널에서 **Network traffic** 탭을 열어 **Listening for requests**를 확인한다. **App logs** 탭으로 옮겨도 수집은 계속된다. 패널 오른쪽 아래 손잡이를 끌면 너비와 높이를 바꿀 수 있다. 손잡이에 키보드 포커스를 두고 화살표 키로도 조절할 수 있다.
 4. 앱에서 QA 서버를 새로 호출하는 동작을 한 번 수행한다. 예를 들어 목록을 새로 고친 뒤 패널에서 API 도메인으로 필터링한다. **방금 호출한 HTTPS URL, 예상한 상태 코드, Response body의 데이터**가 일치하면 확인이 끝난다. 본문 확인에는 작은 JSON을 반환하는 API가 적합하다.
 
 패널이 안 보이면 Admin 설정과 tapflow 프로세스의 소켓 환경 변수를 확인한다. 패널이 비어 있으면 열린 상태에서 앱을 다시 실행해 새 연결을 만들고, API 호스트가 PAC를 경유하는지 확인한다. 보고타에서 검증한 경로는 포그라운드 `URLSession`이다. 인증서 핀닝을 적용한 API나 자체 프록시 정책을 쓰는 네트워크 라이브러리는 동작이 다를 수 있다.
+
+**샘플 앱으로 확인하려면** 저장소 루트에서 `scripts/network-inspection/sample/build.sh`를 실행하고 출력된 `Probe.app.zip`을 올린다. **Probe 1.1 · build 3**는 실행할 때 한 번, **Send HTTPS request**를 누를 때마다 한 번 `https://jsonplaceholder.typicode.com/todos/1`부터 3번까지 차례로 조회한다. 패널을 열고 버튼을 눌러 앱에 표시된 경로와 HTTP 상태, JSON 본문을 패널의 응답과 비교한다. 이 샘플은 자체 요청을 로컬 수집기로 보내므로 샘플만 시험할 때는 4단계를 생략할 수 있다. 공개 예제 API에 접속할 수 있는 환경이 필요하다.
 
 시범 운영을 마칠 때는 **Allow network inspection**을 끄고 4단계에서 기록한 프록시 설정을 복원한다.

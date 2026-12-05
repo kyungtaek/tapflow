@@ -47,6 +47,7 @@ function copyToClipboard(text: string): Promise<boolean> {
 interface AppLogViewerProps {
   feed: AppLogFeed
   supported: boolean
+  tabbed?: boolean
 }
 
 /**
@@ -55,7 +56,7 @@ interface AppLogViewerProps {
  * from reading as two. Not a live region: announcing every chunk is the screen-reader choreography the dashboard's
  * accessibility level leaves out (`packages/dashboard/AGENTS.md`, "The level is `core`").
  */
-export function AppLogViewer({ feed, supported }: AppLogViewerProps) {
+export function AppLogViewer({ feed, supported, tabbed = false }: AppLogViewerProps) {
   const log = useSyncExternalStore(feed.subscribe, feed.getSnapshot)
   const { active, opens: launches } = log
   const [collapsed, setCollapsed] = useState(readCollapsed)
@@ -69,7 +70,8 @@ export function AppLogViewer({ feed, supported }: AppLogViewerProps) {
     if (active) loadAppLogRows().catch(() => {})
   }, [active])
 
-  if (!active) return null
+  if (!active) return tabbed ? <p className="p-2 text-sm text-muted-foreground">Waiting for app logs…</p> : null
+  const folded = !tabbed && collapsed
 
   const setOpen = (open: boolean) => {
     // Collapsing makes the body inert. Focus inside it would fall to <body>: Safari does not focus a button on click,
@@ -89,7 +91,7 @@ export function AppLogViewer({ feed, supported }: AppLogViewerProps) {
     <section aria-label="App logs" className="overflow-hidden rounded bg-muted">
       {/* 28px, the height of the info card's chips above it, with or without the 24px Copy button. */}
       <div className="flex h-7 items-center gap-1.5 px-2.5">
-        <button
+        {!tabbed && <button
           ref={toggleRef}
           type="button"
           aria-expanded={!collapsed}
@@ -99,7 +101,7 @@ export function AppLogViewer({ feed, supported }: AppLogViewerProps) {
         >
           <ChevronRight aria-hidden="true" className={cn('size-3.5 shrink-0 transition-transform motion-reduce:transition-none', !collapsed && 'rotate-90')} />
           App logs
-        </button>
+        </button>}
         {supported && rows > 0 && (
           <span className="ms-auto font-mono text-[10px] tabular-nums text-muted-foreground">
             {rows.toLocaleString('en-US')} {rows === 1 ? 'line' : 'lines'}
@@ -126,10 +128,10 @@ export function AppLogViewer({ feed, supported }: AppLogViewerProps) {
       */}
       <div
         id={bodyId}
-        inert={collapsed}
+        inert={folded}
         className={cn(
           'grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none',
-          collapsed ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]',
+          folded ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]',
         )}
       >
         <div className="min-h-0 overflow-hidden">
@@ -143,7 +145,8 @@ export function AppLogViewer({ feed, supported }: AppLogViewerProps) {
             // Chrome's own scroll anchoring would fight the virtualizer's over the same rows. The bottom margin keeps the
             // edge where scrolled text is cut off clear of the card's rounded edge, wherever the box is scrolled.
             style={{ overflowAnchor: 'none' }}
-            className="mb-1.5 max-h-[220px] overflow-y-auto overflow-x-hidden border-t focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className={cn('mb-1.5 overflow-y-auto overflow-x-hidden border-t focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+              tabbed ? 'max-h-[max(100px,calc(100cqh-180px))]' : 'max-h-[220px]')}
           >
             {!supported || rows === 0 ? (
               <p className="px-2.5 py-1.5 text-xs text-muted-foreground">

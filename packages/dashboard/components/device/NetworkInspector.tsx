@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { BrowserInbound, BrowserToRelay } from '@tapflowio/protocol'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -77,7 +77,7 @@ function Capture({ sessionId, send, listen, onClear }: Props & { onClear: () => 
       <Button variant="outline" size="sm" disabled={!rows.length} onClick={() => downloadHar(rows)}>Save HAR</Button>
       <Button variant="outline" size="sm" disabled={!rows.length} onClick={onClear}>Clear</Button>
     </div>
-    <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(90px,1fr))] gap-2">
       {([['domain', 'Domain'], ['url', 'URL'], ['status', 'HTTP status'], ['keyword', 'Keyword']] as const).map(([key, label]) =>
         <label key={key} className="grid gap-1 text-xs">{label}<Input value={filters[key]} type="search"
           onChange={(e) => setFilters({ ...filters, [key]: e.target.value })} /></label>)}
@@ -104,11 +104,12 @@ function Capture({ sessionId, send, listen, onClear }: Props & { onClear: () => 
 }
 
 export function NetworkInspector(props: Props) {
-  const [open, setOpen] = useState(false)
+  const [capturing, setCapturing] = useState(true)
   const [generation, setGeneration] = useState(0)
-  const id = useId()
-  return <section aria-label="Network inspection" className="mt-4 w-full max-w-3xl min-w-0 rounded-xl border bg-card p-3">
-    <Button size="sm" variant="outline" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>Network traffic</Button>
-    <div id={id}>{open && <Capture key={generation} {...props} onClear={() => setGeneration((n) => n + 1)} />}</div>
+  return <section aria-label="Network inspection" className="w-full min-w-0">
+    <Button size="sm" variant="outline" onClick={() => setCapturing(!capturing)}>
+      {capturing ? 'Stop capture' : 'Start capture'}
+    </Button>
+    {capturing && <Capture key={generation} {...props} onClear={() => setGeneration((n) => n + 1)} />}
   </section>
 }
