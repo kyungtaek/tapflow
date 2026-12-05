@@ -106,3 +106,21 @@ setup은 시작할 수 있는 기기를 준비하며 기기를 시작하지는 �
 5. 팀원이 네트워크로 접속한다면 [대시보드에 HTTPS를 설정하고](/ko/operate/https) 원격 에이전트도 `wss://`로 연결하세요. 세션을 직접 조작 중인 로그인 사용자만 요청을 볼 수 있습니다. 평문 WebSocket은 루프백으로 직접 연결할 때만 허용됩니다. 리버스 프록시에서 TLS가 끝난다면 릴레이의 `TAPFLOW_TRUSTED_PROXIES`에 프록시 주소를 등록하세요. 프록시에서 `X-Forwarded-Proto`를 `https`로, `X-Forwarded-For`를 접속자의 IP 하나로 덮어쓰고 릴레이까지는 루프백이나 TLS로 연결하세요. 기본 rathole 터널은 VPS와 Mac 사이를 평문으로 연결하므로 이 경로에서 트래픽 검사를 사용할 수 없습니다. 등록한 주소에서 오는 연결은 모두 프록시를 경유한 것으로 처리합니다. 프록시와 같은 호스트의 에이전트도 같은 HTTPS 주소로 접속할 수 있습니다. Admin 계정으로 **Settings → Default**에서 **Allow network inspection**을 켜세요. [QA 세션에서 Network traffic 탭을 열고](/ko/testing/qa-session#network-traffic) 앱에서 새 요청을 보내세요. 샘플로 확인하려면 저장소에서 `scripts/network-inspection/sample/build.sh`를 실행하고 출력된 ZIP 파일을 올리세요. 샘플의 **Send HTTPS request** 버튼은 수집기를 통해 `jsonplaceholder.typicode.com`에서 공개 JSON을 읽습니다. 샘플만 시험할 때는 Mac의 프록시 설정을 바꾸기 전에도 확인할 수 있습니다.
 
 **Allow network inspection**을 끄면 진행 중인 수집이 끝납니다. 수집기를 내릴 때는 먼저 Mac의 프록시 설정을 복원한 뒤 서비스를 중지하세요. 시뮬레이터의 CA 신뢰는 직접 해제하거나 해당 기기를 폐기할 때까지 유지됩니다.
+
+## Android 에뮬레이터에서 HTTP 요청 검사하기 {#android-network-inspection}
+
+에이전트 Mac의 QA 전용 에뮬레이터에서 사용하세요. 캡처 중에는 Android 시스템 프록시를 따르는 연결이 Mac을 경유합니다. 패널에는 선택한 패키지의 고유 UID가 소유한 요청만 표시됩니다. 다른 앱도 DNS나 접속 경로가 달라질 수 있고 캡처를 중지하면 열려 있던 연결이 끊길 수 있습니다. 기존 프록시가 있거나 앱이 UID를 공유하거나 ADB 셸에서 소켓 소유자를 확인할 수 없으면 캡처를 시작하지 않습니다.
+
+1. Android 에이전트를 실행하는 Mac 계정에서 작업하세요. 이 Mac에 검사용 CA가 없으면 `scripts/network-inspection/create-ca.sh`를 한 번 실행하세요. 수집기를 설치하고 다음 환경 변수를 지정한 상태에서 tapflow를 다시 시작하세요.
+
+   ```sh
+   PYTHON=python3.12 scripts/network-inspection/setup-collector.sh --android
+   export TAPFLOW_ANDROID_INSPECTION_COMMAND="$HOME/.tapflow/inspection-runtime/android-inspector"
+   ```
+
+2. QA 빌드에서 테스트 API 도메인에 한해 공개 CA를 신뢰하도록 설정하세요. 디버그 빌드 전용 [네트워크 보안 구성](https://developer.android.com/privacy-and-security/security-config)을 사용할 수 있습니다. 개인 키는 Mac에 보관하세요. Android 프록시를 거치지 않는 요청은 패널에 표시되지 않습니다. 캡처 중에 선택한 앱이 검사 인증서를 거부하면 해당 HTTPS 요청은 실패합니다. QA 인증서를 신뢰하도록 설정하지 않은 로그인 도메인 등에서 이런 일이 생길 수 있습니다. 캡처를 끈 뒤 새 연결로 재시도하면 서버 인증서를 사용합니다. 호스트에서는 tapflow의 기존 에뮬레이터와 ADB를 그대로 사용하고 캡처하는 동안에만 수집기를 실행합니다. 보조 도구나 샘플 APK를 빌드하는 머신에만 JDK와 Android SDK 빌드 도구가 필요합니다.
+3. **Settings → Default → Allow network inspection**을 켜세요. 로그인한 QA 세션에서 APK를 설치하고 **Network traffic**을 여세요. 수집 준비가 끝나면 앱에서 요청을 보내세요. 원격 접속 시 [릴레이의 TLS 설정](#ios-network-inspection)은 iOS와 같습니다.
+
+샘플로 확인하려면 Android SDK와 JDK가 있는 개발 머신에서 `scripts/network-inspection/android-sample/build.sh`를 실행하세요. 출력된 APK를 올리고 **Send HTTPS request**를 누르세요. 샘플은 공개 JSON 테스트 도메인에 한해 이 Mac의 공개 CA를 신뢰합니다. 같은 스크립트에 `"$HOME/.tapflow/inspection-pki/ca.pem" control`을 넘기면 비교용 패키지도 만들 수 있습니다.
+
+캡처를 닫으면 기존 프록시 설정을 복원합니다. 호스트나 에뮬레이터가 비정상 종료되면 이전 프록시가 남아 연결이 끊길 수 있습니다. 이 경우 다시 캡처하기 전에 에이전트 Mac에서 `scripts/network-inspection/README.md`의 Android 복구 명령을 실행하세요.

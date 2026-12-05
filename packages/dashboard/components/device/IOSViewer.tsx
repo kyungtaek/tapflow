@@ -9,6 +9,7 @@ import { useFps } from '@/hooks/useFps';
 import { SimulatorToolbar } from './shared/SimulatorToolbar';
 import { useNetworkControl } from '@/hooks/useNetworkControl';
 import type { NetworkMessageHandler } from '@/hooks/useNetworkControl';
+import { handleDeviceFocusShortcut } from '@/lib/deviceFocusShortcut';
 import { SimulatorInfoCard } from './shared/SimulatorInfoCard';
 import type { AppLogFeed } from '@/lib/appLogs';
 import { DeepLinkDialog } from './DeepLinkDialog';
@@ -387,16 +388,7 @@ export function IOSViewer({
           if (e.shiftKey && e.code === 'KeyK') { e.preventDefault(); if (!swKeyboardPending) onKbdToggle(); return }
         }
       }
-      if (e.key === 'F6' && (keyboardActive || viewerRegion.current?.contains(document.activeElement))) {
-        e.preventDefault()
-        if (e.repeat) return
-        setKeyboardActive(!keyboardActive)
-        const tab = viewerRegion.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
-        const focusControl = viewerRegion.current?.querySelector<HTMLButtonElement>('button[aria-keyshortcuts="F6"]')
-        const target = keyboardActive ? tab ?? focusControl : focusControl
-        target?.focus()
-        return
-      }
+      if (handleDeviceFocusShortcut(e, viewerRegion.current, keyboardActive, setKeyboardActive)) return
       if (!keyboardActive) return
       if (MODIFIER_CODES.has(e.code)) return
       // The clipboard bridge owns the copy/cut/paste chords when the agent implements them —

@@ -104,3 +104,21 @@ To see an app’s HTTP requests in a manual QA session, run the collector on the
 5. If teammates connect over the network, [serve the dashboard over HTTPS](/operate/https) and use `wss://` for any remote agent connection. Only a signed-in browser holding the session can inspect traffic. Plain WebSocket connections are accepted only on direct loopback. If a reverse proxy terminates TLS, list its address in `TAPFLOW_TRUSTED_PROXIES`, have it overwrite `X-Forwarded-Proto` with `https` and `X-Forwarded-For` with the client IP, and connect it to the relay over loopback or TLS. The default rathole tunnel carries plaintext between the VPS and Mac and cannot be used for inspection. The relay treats every connection from that address as proxied. An agent sharing the proxy host can use the same HTTPS endpoint. In **Settings → Default**, enable **Allow network inspection** as an Admin. [Open Network traffic in a QA session](/testing/qa-session#network-traffic) and trigger a fresh request. To try a sample, run `scripts/network-inspection/sample/build.sh` from the checkout and upload the ZIP it prints. The sample’s **Send HTTPS request** button fetches public JSON from `jsonplaceholder.typicode.com` through the collector. It can be tested before changing the Mac’s proxy settings.
 
 Turning off **Allow network inspection** ends active captures. To retire the collector, restore the Mac’s previous proxy routing before stopping the service. The simulator continues to trust the CA until you remove that trust or retire the simulator.
+
+## Inspect HTTP on an Android emulator {#android-network-inspection}
+
+Use a dedicated emulator on the agent Mac. During a capture, Android’s system HTTP proxy sends proxy-aware connections through the Mac. Only connections owned by the selected package’s unique UID enter the panel. Other apps can still see different DNS or routing, and stopping capture can interrupt open connections. The gateway refuses emulators with an existing proxy, shared application UIDs, and images where the ADB shell cannot verify socket ownership.
+
+1. Use the same Mac account that runs the Android agent. If this host has no inspection CA yet, run `scripts/network-inspection/create-ca.sh` once. Then install the worker and restart tapflow with its path in the Android agent’s environment:
+
+   ```sh
+   PYTHON=python3.12 scripts/network-inspection/setup-collector.sh --android
+   export TAPFLOW_ANDROID_INSPECTION_COMMAND="$HOME/.tapflow/inspection-runtime/android-inspector"
+   ```
+
+2. Make the QA build trust the public CA for its test API domains, for example with a debug-only [Network Security Configuration](https://developer.android.com/privacy-and-security/security-config). Keep the private key on the Mac. Connections that bypass Android’s proxy do not appear. During capture, a proxied HTTPS request fails if the selected app rejects the inspection certificate, including on domains outside its QA trust settings. Stop capture and retry to use the server’s certificate on a new connection. The host reuses tapflow’s emulator and ADB. The worker runs during capture. Only the machine that builds the helper or sample APK needs a JDK and Android SDK build-tools.
+3. Enable **Settings → Default → Allow network inspection**. Sign in, install the APK in a QA session, open **Network traffic**, and trigger a request after the panel reports it is listening. The same [relay transport requirements](#ios-network-inspection) apply on both platforms.
+
+For a test APK, run `scripts/network-inspection/android-sample/build.sh` on a development machine with the Android SDK and JDK. Upload the APK it prints and tap **Send HTTPS request**. The sample trusts the local public CA for its public JSON test endpoint. You can build a second package with `build.sh "$HOME/.tapflow/inspection-pki/ca.pem" control` to check app isolation.
+
+Closing capture restores the proxy. After an abrupt emulator or host crash, a stale proxy can keep the emulator offline. Before starting another capture, use the recovery command in `scripts/network-inspection/README.md` on the agent Mac.

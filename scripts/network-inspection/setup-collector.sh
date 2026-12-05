@@ -3,8 +3,8 @@ set -euo pipefail
 umask 077
 
 case "${1:-}" in
-  ""|--start) ;;
-  *) echo "Usage: PYTHON=/path/to/python3.12 setup-collector.sh [--start]" >&2; exit 2 ;;
+  ""|--start|--android) ;;
+  *) echo "Usage: PYTHON=/path/to/python3.12 setup-collector.sh [--start|--android]" >&2; exit 2 ;;
 esac
 src=$(cd "$(dirname "$0")" && pwd)
 runtime="$HOME/.tapflow/inspection-runtime"
@@ -18,6 +18,29 @@ mkdir -p -m 700 "$runtime"
 if [[ ! -x "$runtime/venv/bin/python" ]]; then "$python" -m venv "$runtime/venv"; fi
 "$runtime/venv/bin/python" -m pip install --disable-pip-version-check 'mitmproxy==12.3.1'
 "$runtime/venv/bin/python" -c 'from mitmproxy.tools.dump import DumpMaster'
+install -m 600 "$src/http_inspection.py" "$runtime/http_inspection.py.new"
+mv "$runtime/http_inspection.py.new" "$runtime/http_inspection.py"
+
+if [[ "${1:-}" == --android ]]; then
+  [[ -r "$pki/ca.pem" && -r "$pki/ca.key" ]] || { echo "Provision the host QA CA first." >&2; exit 1; }
+  conf="$pki/android-conf"
+  mkdir -p -m 700 "$conf"
+  tmp=$(mktemp "$conf/.ca.XXXXXXXX")
+  trap 'rm -f "$tmp"' EXIT
+  cat "$pki/ca.key" "$pki/ca.pem" > "$tmp"
+  mv "$tmp" "$conf/mitmproxy-ca.pem"
+  install -m 600 "$src/android_collector.py" "$runtime/android_collector.py.new"
+  mv "$runtime/android_collector.py.new" "$runtime/android_collector.py"
+  cat > "$runtime/android-inspector.new" <<'SH'
+#!/bin/sh
+dir=$(dirname "$0")
+exec "$dir/venv/bin/python" "$dir/android_collector.py" "$@"
+SH
+  chmod 700 "$runtime/android-inspector.new"
+  mv "$runtime/android-inspector.new" "$runtime/android-inspector"
+  echo "Installed Android collector: $runtime/android-inspector"
+  exit 0
+fi
 install -m 600 "$src/collector.py" "$runtime/collector.py.new"
 mv "$runtime/collector.py.new" "$runtime/collector.py"
 

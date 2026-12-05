@@ -1,5 +1,6 @@
 import unittest
-from collector import socket_owner, public_headers, public_url
+from collector import socket_owner
+from http_inspection import public_headers, public_url
 class CollectorTest(unittest.TestCase):
     def test_owner_requires_exact_tuple(self):
         table = 'p123\nn127.0.0.1:65432->127.0.0.1:41001\np456\nn127.0.0.1:5432->127.0.0.1:41001\n'
@@ -118,7 +119,7 @@ class EncodedPreviewTest(unittest.TestCase):
         import gzip
         import zlib
         from types import SimpleNamespace
-        from collector import LIMIT, preview
+        from http_inspection import LIMIT, preview
         for coding, compress in [('gzip', gzip.compress), ('deflate', zlib.compress)]:
             for raw, expected in [(b'{"token":"private"}', ('{"token": "[redacted]"}', False)),
                                   (b'a' * (LIMIT + 1), ('', True))]:

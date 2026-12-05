@@ -4126,9 +4126,11 @@ export class RelayServer {
     if (!bundleId) return fail('Install or launch a build in this session first.')
     this.endInspection(sessionId)
     const watchId = randomUUID()
+    // Android first releases any previous emulator proxy lease, then prepares its ADB gateway.
+    const readyTimeoutMs = session.agentPlatform === 'android' ? 75_000 : 10_000
     const pending = systemTimerScheduler.schedule(() => {
       if (this.inspections.get(sessionId)?.watchId === watchId) this.endInspection(sessionId, 'Timed out waiting for the network collector.')
-    }, 10_000)
+    }, readyTimeoutMs)
     this.inspections.set(sessionId, { watchId, bundleId, requestId, pending, agent: session.agentSocket, holder: ws })
     this.sendTo(session.agentSocket, { type: 'network:watch', sessionId, deviceId: session.deviceId, bundleId, watchId })
   }

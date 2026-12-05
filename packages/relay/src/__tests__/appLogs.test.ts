@@ -107,11 +107,11 @@ describe('app log routing', () => {
       await waitForOpen(socket)
       return socket
     }
-    const register = async (capabilities: string[] = ['app-logs', 'app-log-watch'], headers: Record<string, string> = {}, agentName = 'watcher') => {
+    const register = async (capabilities: string[] = ['app-logs', 'app-log-watch'], headers: Record<string, string> = {}, agentName = 'watcher', platform: 'ios' | 'android' = 'ios') => {
       const agent = await open(headers)
       agent.send(JSON.stringify({
-        type: 'agent:register', platform: 'ios', agentName, capabilities,
-        devices: [{ id: 'device-1', name: 'iPhone', platform: 'ios', status: 'booted' }],
+        type: 'agent:register', platform, agentName, capabilities,
+        devices: [{ id: 'device-1', name: 'Test device', platform, status: 'booted' }],
       }))
       const registered = await waitForType<AgentRegistered>(agent, 'agent:registered')
       return { agent, sessionId: registered.registeredSessions[0]!.sessionId, features: registered.features }
@@ -155,8 +155,8 @@ describe('app log routing', () => {
       const ready = (agent: WebSocket, sessionId: string, watchId: string) =>
         agent.send(JSON.stringify({ type: 'network:watch-ready', sessionId, watchId }))
       const entry = { id: 'one', startedAt: '2026-12-05T00:00:00Z', method: 'GET', url: 'https://example.org/', requestHeaders: {}, responseHeaders: {} }
-      const fixture = async (holderHeaders: Record<string, string>, agentHeaders: Record<string, string> = {}) => {
-        const { agent, sessionId } = await register(['network-inspection'], agentHeaders)
+      const fixture = async (holderHeaders: Record<string, string>, agentHeaders: Record<string, string> = {}, platform: 'ios' | 'android' = 'ios') => {
+        const { agent, sessionId } = await register(['network-inspection'], agentHeaders, 'watcher', platform)
         const browser = await join(sessionId, 'dashboard', holderHeaders)
         await install(agent, browser, sessionId)
         return { agent, browser, sessionId }
@@ -281,13 +281,13 @@ describe('app log routing', () => {
         browser.close()
       })
 
-      it('expires a pending watch and ignores an acknowledgement after its deadline', async () => {
+      it.each([['ios', 10_000], ['android', 75_000]] as const)('expires a pending %s watch at its %i ms deadline and ignores late acknowledgements', async (platform, timeoutMs) => {
         await settings('true')
-        const { agent, browser, sessionId } = await fixture({ cookie })
+        const { agent, browser, sessionId } = await fixture({ cookie }, {}, platform)
         // Hold only the inspection deadline. Socket round trips and the heartbeat stay on real time.
         let expire: (() => void) | undefined
         const schedule = vi.spyOn(systemTimerScheduler, 'schedule').mockImplementation((callback, delay) => {
-          expect(delay).toBe(10_000)
+          expect(delay).toBe(timeoutMs)
           expire = callback
           return setTimeout(() => {}, 60_000).unref()
         })

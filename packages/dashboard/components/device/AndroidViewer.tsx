@@ -12,6 +12,7 @@ import { usePostureControl } from '@/hooks/usePostureControl';
 import { SimulatorToolbar } from './shared/SimulatorToolbar';
 import { useNetworkControl } from '@/hooks/useNetworkControl';
 import type { NetworkMessageHandler } from '@/hooks/useNetworkControl';
+import { handleDeviceFocusShortcut } from '@/lib/deviceFocusShortcut';
 import { SimulatorInfoCard } from './shared/SimulatorInfoCard';
 import type { AppLogFeed } from '@/lib/appLogs';
 import { DeepLinkDialog } from './DeepLinkDialog';
@@ -43,6 +44,7 @@ interface AndroidViewerProps {
   joined: boolean;
   appLogFeed?: AppLogFeed;
   appLogsSupported?: boolean;
+  networkInspector?: React.ReactNode;
   deviceReady: boolean;
   installing: boolean;
   installed: boolean;
@@ -94,7 +96,7 @@ interface AndroidViewerProps {
 
 export function AndroidViewer({
   sessionId, buildId, send, openUrl, launchApp, connected, joined,
-  appLogFeed, appLogsSupported,
+  appLogFeed, appLogsSupported, networkInspector,
   deviceReady, installing, installed, installError, bootError, bootWaiting, servicesOff,
   launching, androidButtons,
   binaryFrameHandlerRef, clipboardHandlerRef, clipboardSupported, networkHandlerRef, networkSupported, onRecordingUploaded,
@@ -111,6 +113,8 @@ export function AndroidViewer({
   // rotation for portrait-locked apps; rotation-capable apps follow the actual stream.
   const [userWantsLandscape, setUserWantsLandscape] = useState(false);
 
+  const viewerRegion = useRef<HTMLDivElement>(null);
+  const suspendDeviceKeys = captureOpen || deepLinkOpen;
   const [keyboardActive, setKeyboardActive] = useState(false);
   // The person's pointer, drawn over the screen and into the recording (`lib/touchMarks`), in the screen Android
   // draws: outside React, as a pointer moves at the display's rate.
@@ -315,7 +319,7 @@ export function AndroidViewer({
     send({ type: 'input:key', sessionId, requestId: newRequestId(), payload: { code, modifiers } })
   }, [send, sessionId])
   useClipboardBridge({
-    sessionId, send, active: keyboardActive && !captureOpen, supported: clipboardSupported,
+    sessionId, send, active: keyboardActive && !suspendDeviceKeys, supported: clipboardSupported,
     handlerRef: clipboardHandlerRef, sendChord, onError: (m) => toast.error(m),
   })
 
@@ -328,7 +332,7 @@ export function AndroidViewer({
   useEffect(() => {
     const MODIFIER_CODES = new Set(['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'MetaLeft', 'MetaRight'])
     const onKeyDown = (e: KeyboardEvent) => {
-      if (captureOpen) return
+      if (suspendDeviceKeys) return
       if (e.code === 'AltLeft' || e.code === 'AltRight') { isOptionHeld.current = true; pointerMarks.option(true); return }
       if (e.metaKey) {
         const el = document.activeElement
@@ -340,6 +344,7 @@ export function AndroidViewer({
           if (e.shiftKey && e.code === 'KeyO') { e.preventDefault(); if (!e.repeat) handleRotate(); return }
         }
       }
+      if (handleDeviceFocusShortcut(e, viewerRegion.current, keyboardActive, setKeyboardActive)) return
       if (!keyboardActive) return
       if (MODIFIER_CODES.has(e.code)) return
       // The clipboard bridge owns the copy/cut/paste chords when the agent implements them —
@@ -367,7 +372,7 @@ export function AndroidViewer({
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onBlur)
     }
-  }, [captureOpen, keyboardActive, clipboardSupported, send, sessionId, handleScreenshot, handleRecordToggle, handleRotate, pointerMarks, openDeepLinkFrom])
+  }, [captureOpen, suspendDeviceKeys, keyboardActive, clipboardSupported, send, sessionId, handleScreenshot, handleRecordToggle, handleRotate, pointerMarks, openDeepLinkFrom])
 
   useEffect(() => {
     if (!keyboardActive) return
@@ -560,11 +565,10 @@ export function AndroidViewer({
     // tried, because this viewer forwards keys to the device from a `window` listener.
     //
     // The question underneath was whether the region should hold focus at all, and it should not:
-    // keystrokes reach the device through `keyboardActive`, which only `handlePointerDown` sets. Focus
-    // here granted nothing, so the indicator drawn for it advertised nothing. Whether the device screen
-    // should be operable from the keyboard is a real question and a separate one — #747.
+    // Device keyboard forwarding has a separate focus control in the tools card.
     <div
       role="region"
+      ref={viewerRegion}
       aria-label="Device screen"
       className="flex items-start justify-center gap-16"
     >
@@ -613,6 +617,7 @@ export function AndroidViewer({
 
         <SimulatorInfoCard
           joined={joined} fps={fps}
+          networkInspector={networkInspector}
           appLogFeed={appLogFeed}
           appLogsSupported={appLogsSupported}
           connected={connected}
@@ -620,6 +625,7 @@ export function AndroidViewer({
           installing={installing} installError={installError}
           decoderUnsupported={decoderUnsupported}
           keyboardActive={keyboardActive}
+          onFocusDevice={() => setKeyboardActive(true)}
           capturingSteps={capturingSteps}
         />
       </div>

@@ -8,7 +8,7 @@ import type {
 import { avdRotationLockMemory, formFactorOf, osVersionOf, type RotationLockMemory } from './avdConfig.js'
 import type {
   AgentControlOutbound, AgentDevicesApplied, DeviceReport, ClipboardReplyBody, OpenUrlReplyBody,
-  AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, DevicePosture, ReachResult, ReachTarget, FormFactor, RunResetReport, RunResetRequest, RelayAgentFeature,
+  AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, NetworkInspectionWatch, NetworkInspectionUnwatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, DevicePosture, ReachResult, ReachTarget, FormFactor, RunResetReport, RunResetRequest, RelayAgentFeature,
   InputPinchStart, InputTouchStart, PointSpace,
 } from '@tapflowio/protocol'
 import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
@@ -57,6 +57,7 @@ import { toJpeg } from './screenshotJpeg.js'
 import { AppLogStream, APP_LOG_SOCKET_BUFFER_LIMIT } from './AppLogStream.js'
 import { spawn } from 'child_process'
 import { AppLogWatch, type AppLogWatchDeps } from './AppLogWatch.js'
+import { INSPECTION_RECOVERY, inspectionCommand, runInspectionWorker } from './NetworkInspection.js'
 import { getAdbPath } from './sdk.js'
 import { EmulatorLauncher, findEmulatorPid, probeEmulator, stopEmulatorProcess } from './EmulatorLauncher.js'
 import { ensureHelperApp, launchMuteOnlyTap, isAudioSupported } from '@tapflowio/audiotap-helper'
@@ -288,6 +289,7 @@ const ANDROID_BUTTONS: AndroidButton[] = [
 ]
 
 interface DeviceState {
+  networkInspection?: { watchId: string; bundleId: string; controller: AbortController }
   sessionId: string
   appLogStream: AppLogStream | null
   appLogGeneration: number
@@ -496,6 +498,9 @@ const EMULATOR_GONE_RESTART =
   'adb no longer lists the emulator, so its stream could not be restarted. Boot it again.'
 
 export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
+  private readonly inspectSerial = createKeyedSerialQueue()
+  private readonly inspectionWorkers = new Map<Promise<void>, string>()
+  private readonly inspectionRestoreErrors = new Map<string, Error>()
   private readonly adb: AdbWrapper
   private readonly appLogWatchDeps: Pick<AppLogWatchDeps, 'spawn' | 'adbPath'>
   private readonly launcher: EmulatorLauncher
@@ -655,7 +660,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           platform: 'android',
           // Lets a viewer tell a clipboard-capable agent from one that predates the
           // feature, instead of inferring it from silence. See agent-core AgentCapability.
-          capabilities: AGENT_CAPABILITIES,
+          capabilities: inspectionCommand() ? [...AGENT_CAPABILITIES, 'network-inspection'] : AGENT_CAPABILITIES,
           agentId: getMachineId(),
           agentName: os.hostname(),
           devices: offered,
@@ -932,7 +937,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     }
   }
 
-  private cleanupDeviceState(state: DeviceState): void {
+  private cleanupDeviceState(state: DeviceState, inspectionStopReason?: string): void {
+    this.stopNetworkInspection(state, inspectionStopReason)
     this.stopAppLogStream(state)
     this.stopAppLogWatcher(state)
     this.touchWatches.get(state.deviceId)?.stop()
@@ -957,6 +963,61 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // A restart still waiting to start belongs to the stream torn down above; it will see it lost its
     // seq and return. Left set, the next stream's own death would not restart it until then.
     state.restarting = false
+  }
+
+  private stopNetworkInspection(state: DeviceState, message?: string): void {
+    const watch = state.networkInspection
+    if (!watch) return
+    state.networkInspection = undefined
+    watch.controller.abort()
+    if (message !== undefined && this.ws?.readyState === WebSocket.OPEN) {
+      this.sendMsg({ type: 'network:inspection-error', sessionId: state.sessionId, watchId: watch.watchId, message })
+    }
+  }
+
+  private pendingInspectionRestore(deviceId: string): Promise<void> | undefined {
+    // Unwatch can arrive before shutdown. The watch is gone then, but its worker still owns the proxy.
+    const pending = [...this.inspectionWorkers].filter(([, avd]) => avd === deviceId).map(([worker]) => worker)
+    if (pending.length === 0 && !this.inspectionRestoreErrors.has(deviceId)) return
+    return bounded(Promise.allSettled(pending), 20_000, 'Android proxy restoration').then(() => {
+      const error = this.inspectionRestoreErrors.get(deviceId)
+      if (error) throw error
+    })
+  }
+
+  private watchNetwork(state: DeviceState, watchId: string, bundleId: string): void {
+    if (state.networkInspection?.watchId === watchId && state.networkInspection.bundleId === bundleId) return
+    this.stopNetworkInspection(state)
+    const { sessionId } = state
+    const controller = new AbortController()
+    state.networkInspection = { watchId, bundleId, controller }
+    const fail = (message: string) => {
+      if (!controller.signal.aborted) this.stopNetworkInspection(state, message)
+    }
+    const command = inspectionCommand()
+    if (!command) return fail('Android network inspection worker is not configured')
+    const serial = this.adb.getSerial(state.deviceId)
+    if (!state.booted || !serial || !/^emulator-\d+$/.test(serial)) return fail('Android network inspection requires a booted emulator')
+    if (!/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/.test(bundleId)) return fail('Invalid Android package for network inspection')
+    const worker = this.inspectSerial(serial, async () => {
+      const previousError = this.inspectionRestoreErrors.get(state.deviceId)
+      const result = await runInspectionWorker(command, serial, state.deviceId, bundleId, controller.signal, () => {
+        this.sendMsg({ type: 'network:watch-ready', sessionId, watchId })
+      }, (entry) => {
+        if (this.ws?.readyState !== WebSocket.OPEN) return this.stopNetworkInspection(state)
+        if (this.ws.bufferedAmount >= APP_LOG_SOCKET_BUFFER_LIMIT) return fail('Network inspection stopped because the relay is too slow')
+        this.sendMsg({ type: 'network:entry', sessionId, watchId, entry })
+      }, fail)
+      if (result === 'unconfirmed') {
+        this.inspectionRestoreErrors.set(state.deviceId, new Error(INSPECTION_RECOVERY))
+        logger.warn(`${state.deviceId}: ${INSPECTION_RECOVERY}`)
+      } else if (result === 'restored' && this.inspectionRestoreErrors.get(state.deviceId) === previousError) {
+        // A worker on a previous transport cannot clear a newer restore failure on this AVD.
+        this.inspectionRestoreErrors.delete(state.deviceId)
+      }
+    })
+    this.inspectionWorkers.set(worker, state.deviceId)
+    void worker.catch(() => fail('Could not open Android network inspection')).finally(() => this.inspectionWorkers.delete(worker))
   }
 
   /** Takes the watch's stream down and keeps the watch: `raiseAppLogWatch` brings it back. */
@@ -2434,10 +2495,12 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // superseded was gone as well. The caller then waited out the very deadline this change exists to
     // end. `finally` is what stops `bootAbandon` outliving the boot that would have read it.
     try {
-      this.cleanupDeviceState(state)
+      this.cleanupDeviceState(state, 'Capture stopped because the emulator is starting.')
       if (tier) { state.secureContext = tier.secureContext; state.external = tier.external }
       this.sendOn(ws, { type: 'device:booting', sessionId })
       const avdName = avdId.replace(/^avd:/, '')
+      const restoration = fullErase && this.pendingInspectionRestore(avdId)
+      if (restoration) await restoration
       const devices = await this.adb.listDevices()
       if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
 
@@ -2860,13 +2923,25 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     }
 
     const seq = this.bumpBootSeq(state, 'shut-down')
-    this.cleanupDeviceState(state)
+    this.cleanupDeviceState(state, 'Capture stopped because the emulator is shutting down.')
 
     // **A failed kill is judged by the process table, not assumed benign** (#455). It used to be logged as
     // "already gone?" and answered done — often right, and exactly why the case where it was wrong stayed
     // invisible: a caller told the device was off while the emulator kept running. No serial at all used to
     // skip the kill and answer done the same way; an adb server restart or an emulator still coming up
     // reaches it. Nothing is signalled here — a hard stop is Full reset's, where the data is about to go.
+    const restoration = this.pendingInspectionRestore(avdId)
+    if (restoration) {
+      try { await restoration }
+      catch (error) {
+        this.sendMsg({ type: 'device:shutdown-error', sessionId, requestId, message: (error as Error).message })
+        return
+      }
+      if (state.bootSeq !== seq || this.deviceStates.get(sessionId) !== state) {
+        if (requestId) this.sendMsg({ type: 'device:shutdown-error', sessionId, requestId, message: 'The shutdown was superseded during proxy restoration.' })
+        return
+      }
+    }
     const serial = this.adb.getSerial(avdId)
     let killFailure: string | null = serial ? null : 'adb has no console for it'
     if (serial) {
@@ -3227,6 +3302,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           })
           break
         }
+        this.stopNetworkInspection(state, 'Capture stopped because an app is being installed.')
         this.stopAppLogStream(state)
         // Reinstalled, the package can get another uid: the watch's stream is raised again after the install.
         this.stopAppLogWatcher(state)
@@ -3972,6 +4048,20 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           .catch(() => this.sendMsg({ type: 'ui:keyboard:response', sessionId, requestId, keyboard: { shown: null } }))
         break
       }
+      case 'network:watch': {
+        const { watchId, bundleId, deviceId } = msg as Partial<NetworkInspectionWatch>
+        const state = this.deviceStates.get(msg.sessionId)
+        if (state && state.deviceId === deviceId && typeof watchId === 'string' && watchId && typeof bundleId === 'string') {
+          this.watchNetwork(state, watchId, bundleId)
+        }
+        break
+      }
+      case 'network:unwatch': {
+        const { watchId } = msg as Partial<NetworkInspectionUnwatch>
+        const state = this.deviceStates.get(msg.sessionId)
+        if (state?.networkInspection && state.networkInspection.watchId === watchId) this.stopNetworkInspection(state)
+        break
+      }
       case 'app:logs:watch': {
         const { watchId, bundleId } = msg as unknown as Partial<AppLogsWatch>
         const state = this.deviceStates.get(msg.sessionId)
@@ -4279,6 +4369,11 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   async shutdown(avdId: string): Promise<void> {
     const serial = this.adb.getSerial(avdId)
     if (serial) {
+      for (const state of this.deviceStates.values()) {
+        if (state.deviceId === avdId) this.cleanupDeviceState(state, 'Capture stopped because the emulator is shutting down.')
+      }
+      const restoration = this.pendingInspectionRestore(avdId)
+      if (restoration) await restoration
       await this.adb.stopFocusedServer(serial)
       await this.adb.shutdown(serial)
       this.adb.clearSerial(avdId)

@@ -299,6 +299,28 @@ describe('AndroidAgent', () => {
   })
 
   describe('connect', () => {
+    it.each([
+      { command: process.execPath, enabled: true },
+      { command: 'unconfigured-command', enabled: false },
+      { command: path.join(os.tmpdir(), 'tapflow-missing-collector'), enabled: false },
+    ])('advertises network inspection for an absolute executable ($enabled, $command)', async ({ command, enabled }) => {
+      vi.stubEnv('TAPFLOW_ANDROID_INSPECTION_COMMAND', command)
+      const agent = new AndroidAgent({}, mockAdb())
+      const browser = new WebSocket(`ws://localhost:${port}`)
+      try {
+        await waitForOpen(browser)
+        await agent.connect(`ws://localhost:${port}`)
+        browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
+        const joined = await waitForType<SessionJoined>(browser, 'session:joined')
+        expect(joined.capabilities).toContain('app-logs')
+        expect(joined.capabilities.includes('network-inspection')).toBe(enabled)
+      } finally {
+        agent.disconnect()
+        browser.close()
+        vi.unstubAllEnvs()
+      }
+    })
+
     it('sends agent:register with platform:android', async () => {
       const adb = mockAdb()
       const agent = new AndroidAgent({}, adb)
@@ -4354,6 +4376,171 @@ describe('AndroidAgent', () => {
         const msg = await err
         expect(msg['requestId']).toBe('rq-nostate')
         expect(msg['message']).toBe(SHUTDOWN_NO_SESSION_STATE)
+      })
+    })
+
+    describe.skipIf(process.platform === 'win32')('network inspection worker', () => {
+      let dir: string
+      let command: string
+      const app = 'com.example.app'
+      const watch = (watchId: string) => inject({ type: 'network:watch', deviceId: 'avd:Pixel_8_API_34', bundleId: app, watchId })
+      // These assertions cross a real child-process boundary, including its Node startup.
+      const waitForWorker = (check: () => void) => vi.waitFor(check, { timeout: 4_000 })
+      const entry = {
+        id: 'request', startedAt: '2026-12-05T00:00:00Z', method: 'GET',
+        url: 'https://example.test/sample', requestHeaders: {}, responseHeaders: {}, status: 200,
+      }
+      beforeEach(() => {
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-inspector-'))
+        command = path.join(dir, 'QA worker')
+        vi.stubEnv('TAPFLOW_ANDROID_INSPECTION_COMMAND', command)
+        vi.stubEnv('ADB_PATH', path.join(dir, 'SDK tools', 'adb'))
+      })
+      afterEach(() => {
+        vi.unstubAllEnvs()
+        fs.rmSync(dir, { recursive: true, force: true })
+      })
+      function worker(output: string, exitCode = 0) {
+        fs.writeFileSync(command, [
+          '#!/usr/bin/env node',
+          "const fs = require('node:fs')",
+          "const dir = require('node:path').dirname(process.argv[1])",
+          "fs.appendFileSync(dir + '/events', JSON.stringify(process.argv.slice(2)) + '\\n')",
+          "process.stdin.on('end', () => fs.appendFileSync(dir + '/events', 'closed\\n')).resume()",
+          `process.exitCode = ${exitCode}`,
+          `process.stdout.write(${JSON.stringify(output)})`,
+        ].join('\n'), { mode: 0o700 })
+      }
+
+      it('uses the booted adb serial and package, and waits for the old worker to restore before replacing it', async () => {
+        worker(JSON.stringify({ ready: true }) + '\n' + JSON.stringify({ entry }) + '\n')
+        const send = vi.spyOn(agent as unknown as { sendMsg(message: unknown): void }, 'sendMsg')
+        watch('one')
+        await waitForWorker(() => expect(send).toHaveBeenCalledWith({ type: 'network:entry', sessionId: agent.sessionId, watchId: 'one', entry }))
+        watch('two')
+        inject({ type: 'network:unwatch', watchId: 'one' })
+        await waitForWorker(() => expect(send).toHaveBeenCalledWith({ type: 'network:watch-ready', sessionId: agent.sessionId, watchId: 'two' }))
+        inject({ type: 'network:unwatch', watchId: 'two' })
+        const args = JSON.stringify(['--serial', 'emulator-5554', '--avd', 'avd:Pixel_8_API_34', '--package', app, '--adb', process.env.ADB_PATH,
+          '--helper', path.resolve(import.meta.dirname, '../../bin/tapflow-uidump.jar')])
+        await waitForWorker(() => expect(fs.readFileSync(path.join(dir, 'events'), 'utf8').trim().split('\n')).toEqual([args, 'closed', args, 'closed']))
+      })
+
+      it.each(['shutdown', 'disconnect'])('closes the child stdin on %s', async (reason) => {
+        worker('{"ready":true}\n')
+        const send = vi.spyOn(agent as unknown as { sendMsg(message: unknown): void }, 'sendMsg')
+        watch('running')
+        await waitForWorker(() => expect(send).toHaveBeenCalledWith({ type: 'network:watch-ready', sessionId: agent.sessionId, watchId: 'running' }))
+        if (reason === 'shutdown') {
+          inject({ type: 'device:shutdown', requestId: 'shutdown', payload: { deviceId: 'avd:Pixel_8_API_34' } })
+          expect(send).toHaveBeenCalledWith({
+            type: 'network:inspection-error', sessionId: agent.sessionId, watchId: 'running', message: 'Capture stopped because the emulator is shutting down.',
+          })
+        } else agent.disconnect()
+        await waitForWorker(() => expect(fs.readFileSync(path.join(dir, 'events'), 'utf8')).toContain('closed'))
+      })
+
+      it.each(['shutdown', 'shutdown after unwatch', 'full reset', 'agent shutdown'])('waits for the worker to exit before %s powers down the emulator', async (action) => {
+        worker('{"ready":true}\n')
+        const deviceId = 'avd:Pixel_8_API_34'
+        const events = path.join(dir, 'events')
+        vi.spyOn(adb, 'shutdown').mockImplementation(async () => { fs.appendFileSync(events, 'power down\n') })
+        const send = vi.spyOn(agent as unknown as { sendMsg(message: unknown): void }, 'sendMsg')
+        watch('running')
+        await waitForWorker(() => expect(send).toHaveBeenCalledWith({ type: 'network:watch-ready', sessionId: agent.sessionId, watchId: 'running' }))
+        try {
+          if (action === 'agent shutdown') await agent.shutdown(deviceId)
+          else if (action === 'full reset') {
+            vi.mocked(probeEmulator).mockReturnValue({ state: 'running', pid: 4321 })
+            inject({ type: 'device:boot', payload: { deviceId, resetMode: 'full-erase' } })
+          } else {
+            if (action === 'shutdown after unwatch') inject({ type: 'network:unwatch', watchId: 'running' })
+            inject({ type: 'device:shutdown', payload: { deviceId } })
+          }
+          await waitForWorker(() => expect(fs.readFileSync(events, 'utf8').trim().split('\n').slice(1)).toEqual(['closed', 'power down']))
+        } finally { vi.mocked(probeEmulator).mockReturnValue({ state: 'gone' }) }
+      })
+
+      it('reports an unconfirmed proxy restore before powering down', async () => {
+        worker('{"ready":true}\n', 1)
+        const shutdown = vi.spyOn(adb, 'shutdown')
+        const send = vi.spyOn(agent as unknown as { sendMsg(message: unknown): void }, 'sendMsg')
+        watch('running')
+        await waitForWorker(() => expect(send).toHaveBeenCalledWith({ type: 'network:watch-ready', sessionId: agent.sessionId, watchId: 'running' }))
+        inject({ type: 'device:shutdown', requestId: 'stop', payload: { deviceId: 'avd:Pixel_8_API_34' } })
+        await waitForWorker(() => expect(send).toHaveBeenCalledWith({
+          type: 'device:shutdown-error', sessionId: agent.sessionId, requestId: 'stop', message: expect.stringContaining('proxy'),
+        }))
+        expect(shutdown).not.toHaveBeenCalled()
+      })
+
+      it('keeps a failed restore after Stop until a later capture confirms restoration', async () => {
+        const deviceId = 'avd:Pixel_8_API_34'
+        const send = vi.spyOn(agent as unknown as { sendMsg(message: unknown): void }, 'sendMsg')
+        const shutdown = vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
+        const warning = vi.spyOn(console, 'warn')
+        worker('{"ready":true}\n', 74)
+        watch('first')
+        await waitForWorker(() => expect(send).toHaveBeenCalledWith({ type: 'network:watch-ready', sessionId: agent.sessionId, watchId: 'first' }))
+        inject({ type: 'network:unwatch', watchId: 'first' })
+        await waitForWorker(() => expect(warning).toHaveBeenCalledWith(expect.stringMatching(/avd:Pixel_8_API_34.*recover/i)))
+
+        // A queued capture cancelled before it starts has no guest route to restore.
+        watch('cancelled')
+        inject({ type: 'network:unwatch', watchId: 'cancelled' })
+        inject({ type: 'device:shutdown', requestId: 'later', payload: { deviceId } })
+        await waitForWorker(() => expect(send).toHaveBeenCalledWith({
+          type: 'device:shutdown-error', sessionId: agent.sessionId, requestId: 'later', message: expect.stringContaining('proxy'),
+        }))
+        expect(shutdown).not.toHaveBeenCalled()
+
+        const ready = waitForType(browser, 'device:ready')
+        inject({ type: 'device:boot', requestId: 'reopen', payload: { deviceId } })
+        await ready
+        worker('{"ready":true}\n')
+        watch('recovered')
+        await waitForWorker(() => expect(send).toHaveBeenCalledWith({ type: 'network:watch-ready', sessionId: agent.sessionId, watchId: 'recovered' }))
+        inject({ type: 'network:unwatch', watchId: 'recovered' })
+        await agent.shutdown(deviceId)
+        expect(shutdown).toHaveBeenCalledWith('emulator-5554')
+      })
+
+      it.each([[74, true], [1, false]] as const)('distinguishes pre-ready restore failure from startup failure (exit %s)', async (code, uncertain) => {
+        const deviceId = 'avd:Pixel_8_API_34'
+        const send = vi.spyOn(agent as unknown as { sendMsg(message: unknown): void }, 'sendMsg')
+        const shutdown = vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
+        worker('{"error":"Cannot start inspection"}\n', code)
+        watch('startup')
+        await waitForWorker(() => expect(send).toHaveBeenCalledWith({
+          type: 'network:inspection-error', sessionId: agent.sessionId, watchId: 'startup', message: 'Cannot start inspection',
+        }))
+        const result = agent.shutdown(deviceId)
+        if (uncertain) await expect(result).rejects.toThrow(/proxy/)
+        else {
+          await result
+          expect(shutdown).toHaveBeenCalledWith('emulator-5554')
+        }
+      })
+
+      it('stops on relay backpressure', async () => {
+        worker(JSON.stringify({ ready: true }) + '\n' + JSON.stringify({ entry }) + '\n')
+        Object.defineProperty(internals(agent).ws!, 'bufferedAmount', { configurable: true, get: () => 1024 * 1024 })
+        const send = vi.spyOn(agent as unknown as { sendMsg(message: unknown): void }, 'sendMsg')
+        watch('slow')
+        await waitForWorker(() => expect(send).toHaveBeenCalledWith({
+          type: 'network:inspection-error', sessionId: agent.sessionId, watchId: 'slow', message: 'Network inspection stopped because the relay is too slow',
+        }))
+        await waitForWorker(() => expect(fs.readFileSync(path.join(dir, 'events'), 'utf8')).toContain('closed'))
+      })
+
+      it('ends a worker on an invalid record and forwards its failure', async () => {
+        worker('{"ready":true}\n{"entry":{"url":"broken"}}\n')
+        const send = vi.spyOn(agent as unknown as { sendMsg(message: unknown): void }, 'sendMsg')
+        watch('invalid')
+        await waitForWorker(() => expect(send).toHaveBeenCalledWith({
+          type: 'network:inspection-error', sessionId: agent.sessionId, watchId: 'invalid', message: 'Invalid network inspection service entry',
+        }))
+        await waitForWorker(() => expect(fs.readFileSync(path.join(dir, 'events'), 'utf8')).toContain('closed'))
       })
     })
 

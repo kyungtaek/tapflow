@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, act } from '@testing-library/react'
+import { render, screen, act, within, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { BrowserInbound } from '@/lib/types'
 
@@ -46,22 +46,48 @@ const sentId = (type: string): string => {
 }
 
 /** Joined, device up, chrome delivered — and with a build, so the viewer issues an install. */
-function live(buildId?: number, networkInspectionEnabled = false, capabilities: string[] = []) {
-  render(<DeviceViewer sessionId="mine" deviceId="dev-1" buildId={buildId} networkInspectionEnabled={networkInspectionEnabled} />)
+function live(buildId?: number, networkInspectionEnabled = false, capabilities: string[] = [], platform: 'ios' | 'android' = 'ios') {
+  render(<DeviceViewer sessionId="mine" deviceId="dev-1" buildId={buildId} platform={platform} networkInspectionEnabled={networkInspectionEnabled} />)
   act(() => { deliver!({ type: 'session:joined', sessionId: 'mine', capabilities }) })
   act(() => { deliver!({ type: 'device:ready', sessionId: 'mine', payload: { deviceId: 'dev-1' } }) })
-  act(() => { deliver!({ type: 'session:chrome', sessionId: 'mine', payload: CHROME }) })
+  const payload = platform === 'ios' ? CHROME : { buttons: [], streamType: 'h264' as const }
+  act(() => { deliver!({ type: 'session:chrome', sessionId: 'mine', payload }) })
 }
 
 describe('DeviceViewer only acts on app-command replies it asked for', () => {
   beforeEach(() => { send.mockClear(); deliver = null })
 
-  it('subscribes from the holder after its build is installed and clears on agent loss', async () => {
-    live(7, true, ['network-inspection'])
+  it('returns the keyboard to Android tools and accepts dialog input with inspection disabled', async () => {
+    live(undefined, false, [], 'android')
+    const user = userEvent.setup()
+    const focus = screen.getByRole('button', { name: /Focus device keyboard/ })
+    await user.click(focus)
+    await user.keyboard('{F6}')
+    expect(focus).toHaveAttribute('aria-pressed', 'false')
+    await user.keyboard('{F6}')
+    expect(focus).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.keyDown(window, { key: 'k', code: 'KeyK', metaKey: true })
+    const input = screen.getByRole('textbox', { name: 'Deeplink URL' })
+    await user.keyboard('demo')
+    expect(input).toHaveValue('demo')
+  })
+
+  it.each(['ios', 'android'] as const)('inspects traffic in the %s tools panel after install and clears it on agent loss', async (platform) => {
+    live(7, true, ['network-inspection'], platform)
     expect(screen.queryByRole('tab', { name: 'Network traffic' })).toBeNull()
     act(() => { deliver!({ type: 'app:install-done', sessionId: 'mine', requestId: sentId('app:install') }) })
     const user = userEvent.setup()
-    await user.click(screen.getByRole('tab', { name: 'Network traffic' }))
+    const panel = screen.getByRole('region', { name: 'Simulator tools' })
+    const resize = within(panel).getByRole('button', { name: 'Resize simulator tools' })
+    resize.focus()
+    await user.keyboard('{ArrowRight}')
+    expect(panel.style.width).toBe('504px')
+    const logs = within(panel).getByRole('tab', { name: 'App logs' })
+    await user.keyboard('{F6}')
+    expect(within(panel).getByRole('button', { name: /Focus device keyboard/ })).toHaveAttribute('aria-pressed', 'true')
+    await user.keyboard('{F6}')
+    expect(logs).toHaveFocus()
+    await user.click(within(panel).getByRole('tab', { name: 'Network traffic' }))
     const requestId = sentId('network:subscribe')
     await user.click(screen.getByRole('tab', { name: 'App logs' }))
     act(() => {
@@ -78,6 +104,17 @@ describe('DeviceViewer only acts on app-command replies it asked for', () => {
     act(() => deliver!({ type: 'session:agent-away', sessionId: 'mine' }))
     expect(screen.queryByText('from the simulator')).toBeNull()
     expect(send).toHaveBeenCalledWith({ type: 'network:unsubscribe', sessionId: 'mine' })
+  })
+
+  it.each([
+    { enabled: false, capabilities: ['network-inspection'] },
+    { enabled: true, capabilities: [] },
+  ])('keeps the existing Android tools when inspection is unavailable ($enabled, $capabilities)', ({ enabled, capabilities }) => {
+    live(7, enabled, capabilities, 'android')
+    act(() => { deliver!({ type: 'app:install-done', sessionId: 'mine', requestId: sentId('app:install') }) })
+    expect(screen.getByLabelText('Launch app')).toBeEnabled()
+    expect(screen.queryByRole('tab', { name: 'Network traffic' })).toBeNull()
+    expect(screen.getByRole('button', { name: /Focus device keyboard/ })).toBeEnabled()
   })
 
   it('applies an install reply carrying its own correlator', () => {
