@@ -851,7 +851,73 @@ export interface CaptureObservation {
   landed?: TouchLanding
 }
 
+export interface NetworkInspectionEntry {
+  id: string
+  startedAt: string
+  method: string
+  url: string
+  status?: number
+  durationMs?: number
+  requestHeaders: Record<string, string>
+  responseHeaders: Record<string, string>
+  requestBody?: string
+  responseBody?: string
+  error?: string
+  truncated?: boolean
+}
+
+export interface NetworkWatch {
+  type: 'network:watch'
+  sessionId: string
+  deviceId: string
+  bundleId: string
+  watchId: string
+}
+
+export interface NetworkUnwatch {
+  type: 'network:unwatch'
+  sessionId: string
+  watchId: string
+}
+export interface NetworkSubscribe {
+  type: 'network:subscribe'
+  sessionId: string
+  requestId?: string
+}
+export interface NetworkUnsubscribe {
+  type: 'network:unsubscribe'
+  sessionId: string
+}
+export interface NetworkStarted {
+  type: 'network:started'
+  sessionId: string
+  watchId: string
+  requestId?: string
+}
+export interface NetworkStopped {
+  type: 'network:stopped'
+  sessionId: string
+  watchId: string
+}
+export interface NetworkEntry {
+  type: 'network:entry'
+  sessionId: string
+  watchId: string
+  entry: NetworkInspectionEntry
+}
+export interface NetworkInspectionError extends SessionScoped {
+  type: 'network:inspection-error'
+  watchId?: string
+  requestId?: string
+  message: string
+}
+
+export type NetworkInspectionWatch = NetworkWatch
+export type NetworkInspectionUnwatch = NetworkUnwatch
+
 export type RelayToAgent =
+  | NetworkWatch
+  | NetworkUnwatch
   | AgentRegistered
   | AgentDevicesApplied
   | StreamRequestIdr
@@ -1468,6 +1534,7 @@ export interface NetworkError extends SessionScoped {
 }
 
 export type RelayOrAgentToBrowser =
+  | NetworkInspectionError
   | SessionChrome
   | SessionDeviceInfo
   // The agent produces it; the relay replays the cached copy to a re-joining viewer, exactly as it
@@ -1777,6 +1844,8 @@ export type LeaseRefusalReason = AdmissionRefusal | 'all-held' | 'no-device' | '
 
 export type RelayToBrowser =
   | RelayOrAgentToBrowser
+  | NetworkStarted
+  | NetworkStopped
   | AgentsListed
   | DeviceBootWaiting
   | DeviceLeased
@@ -1921,6 +1990,7 @@ export interface ClipboardWriteDone {
  *  `device:ready` stays optional for a different reason — see the note above the declarations. */
 export type AgentToBrowser =
   | RelayOrAgentToBrowser
+  | NetworkEntry
   | AppLog
   | AppLogRun
   | DeviceBooting
@@ -2774,6 +2844,8 @@ export interface InputKeyboardToggle {
 }
 
 export type BrowserToRelay =
+  | NetworkSubscribe
+  | NetworkUnsubscribe
   | AgentsList
   | SessionStart
   | SessionEnd

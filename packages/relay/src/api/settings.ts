@@ -14,6 +14,11 @@ const MAX_RETENTION_DAYS = 365
 const MIN_CAP_MB = 100
 const MAX_CAP_MB = 10 * 1024 * 1024
 
+export function networkInspectionEnabled(): boolean {
+  const row = getDb().prepare('SELECT network_inspection_enabled FROM team_settings WHERE id = 1').get() as { network_inspection_enabled: number } | undefined
+  return row?.network_inspection_enabled === 1
+}
+
 export function handleGetSettings(req: http.IncomingMessage, res: http.ServerResponse, videosDir?: string): void {
   const auth = requireAuth(req, res)
   if (!auth) return
@@ -29,6 +34,7 @@ export function handleGetSettings(req: http.IncomingMessage, res: http.ServerRes
   const usage = videoUsageBytes()
   const room = videosDir ? diskRoomFor(videosDir) : { free: Number.MAX_SAFE_INTEGER, floor: 0 }
   json(res, 200, {
+    network_inspection_enabled: networkInspectionEnabled(),
     team_name: settings?.team_name ?? 'tapflow',
     logo_url: settings?.logo_path ? `/uploads/team/${path.basename(settings.logo_path)}` : null,
     video_pass_retention_days: video.passRetentionDays,
@@ -41,7 +47,8 @@ export function handleGetSettings(req: http.IncomingMessage, res: http.ServerRes
 export function handleUpdateSettings(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  uploadsDir: string
+  uploadsDir: string,
+  onInspectionDisabled?: () => void
 ): void {
   const auth = requireRole(req, res, ['Admin'])
   if (!auth) return
@@ -75,6 +82,11 @@ export function handleUpdateSettings(
 
   bb.on('finish', async () => {
     // The policy fields are checked before the logo is put in place, so a refused update changes nothing.
+    const inspection = fields['network_inspection_enabled']
+    if (inspection !== undefined && inspection !== 'true' && inspection !== 'false') {
+      if (stagedPath) { await written?.catch(() => {}); unlinkSafe(stagedPath, 'staged team logo') }
+      return json(res, 400, { error: 'network_inspection_enabled must be true or false' })
+    }
     const videoFields: [string, number][] = []
     for (const [field, min, max] of [
       ['video_pass_retention_days', 0, MAX_RETENTION_DAYS],
@@ -112,11 +124,16 @@ export function handleUpdateSettings(
     const teamName = fields.team_name?.trim()
     if (teamName) { updates.push('team_name = ?'); params.push(teamName) }
     for (const [field, n] of videoFields) { updates.push(`${field} = ?`); params.push(n) }
+    if (inspection !== undefined) {
+      updates.push('network_inspection_enabled = ?')
+      params.push(inspection === 'true' ? 1 : 0)
+    }
     if (logoPath) { updates.push('logo_path = ?'); params.push(logoPath) }
 
     params.push(1)
     db.prepare(`UPDATE team_settings SET ${updates.join(', ')} WHERE id = ?`).run(...params)
 
+    if (inspection === 'false') onInspectionDisabled?.()
     json(res, 200, { ok: true })
   })
 

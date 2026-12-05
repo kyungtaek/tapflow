@@ -4,6 +4,7 @@ import os from 'os'
 import path from 'path'
 import { WebSocket } from 'ws'
 import { RelayServer } from '../RelayServer'
+import { signJwt } from '../middleware/auth'
 import { closeDb, getDb, initDb } from '../db'
 import { barrier, waitForOpen, waitForType, waitForTypeOrNull } from '@tapflowio/test-utils'
 import type { AgentRegistered, AppLogsUnwatch, AppLogsWatch, BrowserInbound } from '@tapflowio/protocol'
@@ -130,6 +131,48 @@ describe('app log routing', () => {
       await done
       return buildId
     }
+
+    it('binds inspection to its holder and selected bundle, then stops on unsubscribe and administrator revocation', async () => {
+      const { agent, sessionId } = await register(['network-inspection'])
+      const browser = await join(sessionId)
+      await install(agent, browser, sessionId)
+      const subscribe = JSON.stringify({ type: 'network:subscribe', sessionId, requestId: 'client-1' })
+      browser.send(subscribe)
+      expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ requestId: 'client-1' })
+      const userId = Number(getDb().prepare("INSERT INTO users(email, display_name, role) VALUES ('inspector@example.test', 'QA', 'Admin')").run().lastInsertRowid)
+      const cookie = 'tapflow_token=' + signJwt({ userId, email: 'inspector@example.test', role: 'Admin' })
+      const settings = async (value: string): Promise<number> => {
+        const form = new FormData()
+        form.set('network_inspection_enabled', value)
+        return (await fetch(`http://localhost:${port}/api/v1/settings`, { method: 'PATCH', headers: { cookie }, body: form })).status
+      }
+      expect(await settings('invalid')).toBe(400)
+      expect(await settings('true')).toBe(200)
+      try {
+        const outsider = await open()
+        outsider.send(subscribe)
+        await waitForType(outsider, 'network:inspection-error')
+        outsider.close()
+        const watch = waitForType<import('@tapflowio/protocol').NetworkInspectionWatch>(agent, 'network:watch')
+        browser.send(subscribe)
+        const { watchId, bundleId } = await watch
+        expect(bundleId).toBe('com.example.logs')
+        const entry = { id: 'one', startedAt: '2026-12-05T00:00:00Z', method: 'GET', url: 'https://example.org/', requestHeaders: {}, responseHeaders: {} }
+        agent.send(JSON.stringify({ type: 'network:entry', sessionId, watchId, entry }))
+        expect(await waitForType(browser, 'network:entry')).toMatchObject({ watchId, entry })
+        browser.send(JSON.stringify({ type: 'network:unsubscribe', sessionId }))
+        expect(await waitForType(agent, 'network:unwatch')).toMatchObject({ watchId })
+        const reopened = waitForType<import('@tapflowio/protocol').NetworkWatch>(agent, 'network:watch')
+        browser.send(subscribe)
+        const nextId = (await reopened).watchId
+        expect(nextId).not.toBe(watchId)
+        const revoked = waitForType(agent, 'network:unwatch')
+        expect(await settings('false')).toBe(200)
+        expect(await revoked).toMatchObject({ watchId: nextId })
+      } finally {
+        getDb().prepare('UPDATE team_settings SET network_inspection_enabled = 0 WHERE id = 1').run()
+      }
+    })
 
     it('says it takes watches, and watches the installed app for a dashboard holder', async () => {
       const { agent, sessionId, features } = await register()

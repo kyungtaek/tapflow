@@ -112,15 +112,15 @@ describe('both clients declare what they do with every browser-inbound message',
       const table = entries(readFileSync(join(root, dir, 'inboundDisposition.ts'), 'utf8'))
       const src = scanned(dir).map(code).join('\n')
 
-      it('parsed every entry — 44, the browser-inbound surface', () => {
+      it('parsed every entry in the browser-inbound surface', () => {
         // The compiler already refuses a missing key, so this is the parser's honesty check rather than
         // the coverage one. Pinned from the measurement: 29 as of #542, which added `device:shutdown-error`;
         // 32 by the next count, 36 once the four `watch:*` replies arrived, 37 with `watch:action` (A2), and 38 with
         // `device:boot-waiting` (L2, the relay holding a person's boot behind another on the same Mac). 40 with the lease
         // pair (S5). 42 with the keyboard-set pair (#1135), 44 with the run-reset pair (#1139). 45 adds
         // `app:log` for the QA log viewer, 46 `app:log:run`, its watch's run boundaries. 49 with MCP Flow Capture's
-        // observation (L6a): `capture:observe-done`, `-error` and `capture:observation`.
-        expect(table.size).toBe(49)
+        // observation (L6a), then four inspection lifecycle and data messages.
+        expect(table.size).toBe(53)
       })
 
       it('every entry is exactly one of settles / does / ignored', () => {

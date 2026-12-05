@@ -7,6 +7,7 @@ import type { BootRefusalReason, BrowserToRelay, FormFactor, SessionTerminatedRe
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useRelay } from '@/hooks/useRelay';
 import { usePerfMode } from '@/hooks/usePerfMode';
+import { NetworkInspector } from './device/NetworkInspector';
 import { IOSViewer } from './device/IOSViewer';
 import { AndroidViewer } from './device/AndroidViewer';
 import { SimulatorInfoCard } from './device/shared/SimulatorInfoCard';
@@ -33,6 +34,7 @@ import { ThumbnailRecorder } from '@/lib/flowCapture/thumbnails';
 const FlowCaptureDialog = lazy(() => import('./flow-capture/FlowCaptureDialog'));
 
 interface Props {
+  networkInspectionEnabled?: boolean;
   sessionId: string;
   deviceId: string;
   /** From the device list; the iOS viewer reads it for an iPad's volume tooltips, and the boot
@@ -57,7 +59,7 @@ interface Props {
   capturingSteps?: boolean;
 }
 
-export function DeviceViewer({ sessionId, deviceId, formFactor, platform = 'ios', buildId, resetMode, resume = false, onRecordingUploaded, onSessionEnded, capturingSteps }: Props) {
+export function DeviceViewer({ sessionId, deviceId, networkInspectionEnabled = false, formFactor, platform = 'ios', buildId, resetMode, resume = false, onRecordingUploaded, onSessionEnded, capturingSteps }: Props) {
   const sendRef = useRef<(msg: BrowserToRelay) => boolean>(() => false);
   // Flow Capture's dialog (#1125). Its listeners see every message for this session before this viewer's handling,
   // which returns early on the lifecycle frames a replay most needs to hear about (terminated, agent away, rebound).
@@ -73,6 +75,11 @@ export function DeviceViewer({ sessionId, deviceId, formFactor, platform = 'ios'
     return () => dropCaptureSnapshot(captureTap.sessionId);
   }, [captureTap]);
   const captureListenersRef = useRef(new Set<(msg: BrowserInbound) => void>());
+  const listenForInspection = useCallback((listener: (msg: BrowserInbound) => void) => {
+    const listeners = captureListenersRef.current;
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  }, []);
   const captureCloseListenersRef = useRef(new Set<() => void>());
   const captureButtonRef = useRef<HTMLButtonElement | null>(null);
   const captureSurfaceRef = useRef<(() => CanvasImageSource | null) | null>(null);
@@ -954,6 +961,10 @@ export function DeviceViewer({ sessionId, deviceId, formFactor, platform = 'ios'
     <>
       {iosChrome && <IOSViewer {...commonProps} chrome={iosChrome} formFactor={formFactor} postures={postures} perfHookRef={devPerfHookRef} onStreamSize={onStreamSize} />}
       {androidChrome && <AndroidViewer {...commonProps} androidButtons={androidChrome.buttons} screenWidth={androidChrome.screenWidth} screenHeight={androidChrome.screenHeight} cornerRadius={androidChrome.cornerRadius} postures={postures} streamRotation={androidChrome.streamRotation} bodyRotation={androidChrome.bodyRotation} perfHookRef={devPerfHookRef} />}
+      {iosChrome && networkInspectionEnabled && joined && connected && !agentAway && deviceReady && installed
+        && agentCapabilities.includes('network-inspection') && (
+        <NetworkInspector key={sessionId + ':' + buildId} sessionId={sessionId} send={relaySend} listen={listenForInspection} />
+      )}
       {captureTap && (
         <Suspense fallback={null}>
           <FlowCaptureDialog tap={captureTap} returnFocusRef={captureButtonRef} onClose={() => setCaptureTap(null)} />

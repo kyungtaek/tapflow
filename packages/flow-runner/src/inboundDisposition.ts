@@ -79,6 +79,10 @@ export const INBOUND_DISPOSITION = {
   },
   'clipboard:error': { settles: 'pasteText' },
   'clipboard:write-done': { settles: 'pasteText' },
+  'network:started': { ignored: 'Only the manual QA viewer subscribes to HTTP inspection.' },
+  'network:stopped': { ignored: 'Only the manual QA viewer subscribes to HTTP inspection.' },
+  'network:inspection-error': { ignored: 'Only the manual QA viewer subscribes to HTTP inspection.' },
+  'network:entry': { ignored: 'Only the manual QA viewer subscribes to HTTP inspection.' },
   'network:state': {
     ignored: 'No network step exists. A flow that took its own device offline would be asserting against a '
       + 'device it can no longer drive, and the step after it could not report why it failed.',

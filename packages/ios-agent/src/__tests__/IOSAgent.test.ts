@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
 import fs from 'fs'
 import http from 'http'
+import { createServer as createSocketServer } from 'node:net'
+import { once } from 'node:events'
 import os from 'os'
 import path from 'path'
 import { spawnSync } from 'child_process'
@@ -5022,6 +5024,103 @@ describe('IOSAgent', () => {
 
         expect(order).toEqual(['find', 'kill 77', 'spawn'])
         agent.disconnect(); browser.close()
+      })
+
+      describe('network inspection lease', () => {
+        async function fixture() {
+          const dir = await fs.promises.mkdtemp('/tmp/tapflow-inspection-')
+          const socketPath = path.join(dir, 'service.sock')
+          const server = createSocketServer()
+          server.listen(socketPath)
+          await once(server, 'listening')
+          vi.stubEnv('TAPFLOW_INSPECTION_SOCKET', socketPath)
+          const { simctl, agent, browser } = await bootedAgent()
+          const send = vi.spyOn(agent as unknown as { sendMsg(message: unknown): void }, 'sendMsg')
+          const peers: import('node:net').Socket[] = []
+          const watch = (watchId: string) => deliver(agent, {
+            type: 'network:watch', sessionId: agent.sessionId, watchId, deviceId: 'dev-1', bundleId: 'com.example.app',
+          })
+          const open = async (watchId: string) => {
+            const connected = once(server, 'connection')
+            watch(watchId)
+            const [peer] = await connected as [import('node:net').Socket]
+            peers.push(peer)
+            const [line] = await once(peer, 'data') as [Buffer]
+            expect(JSON.parse(line.toString())).toEqual({
+              udid: 'dev-1', bundleId: 'com.example.app', executablePath: '/sim/Example.app/Example',
+            })
+            return peer
+          }
+          const cleanup = async () => {
+            agent.disconnect()
+            browser.close()
+            for (const peer of peers) peer.destroy()
+            vi.unstubAllEnvs()
+            await new Promise<void>((resolve) => server.close(() => resolve()))
+            await fs.promises.rm(dir, { recursive: true, force: true })
+          }
+          return { agent, simctl, watch, open, send, cleanup }
+        }
+
+        it('streams a fragmented record for the installed image and ends the lease on service error', async () => {
+          const { simctl, agent, send, open, cleanup } = await fixture()
+          try {
+            const peer = await open('w-1')
+            expect(simctl.getAppExecutablePath).toHaveBeenCalledWith('dev-1', 'com.example.app')
+            deliver(agent, { type: 'network:unwatch', sessionId: agent.sessionId, watchId: 'stale' })
+            const entry = {
+              id: 'one', startedAt: '2026-12-05T00:00:00.000Z', method: 'GET', url: 'https://example.com/feed',
+              status: 200, durationMs: 15, requestHeaders: {}, responseHeaders: {}, responseBody: '응답',
+            }
+            const row = Buffer.from(JSON.stringify({ entry }) + '\n')
+            const mid = row.indexOf('응답') + 1
+            peer.write(row.subarray(0, mid))
+            peer.write(row.subarray(mid))
+            await vi.waitFor(() => expect(send).toHaveBeenCalledWith({
+              type: 'network:entry', sessionId: agent.sessionId, watchId: 'w-1', entry,
+            }))
+            const closed = once(peer, 'close')
+            peer.write('{"error":"service is busy"}\n')
+            await closed
+            expect(send).toHaveBeenCalledWith({
+              type: 'network:inspection-error', sessionId: agent.sessionId, watchId: 'w-1', message: 'service is busy',
+            })
+          } finally { await cleanup() }
+        })
+
+        it('releases each socket on replacement, unsubscribe, and relay disconnect', async () => {
+          const { agent, open, cleanup } = await fixture()
+          try {
+            const first = await open('w-1')
+            const firstClosed = once(first, 'close')
+            const second = await open('w-2')
+            await firstClosed
+            const secondClosed = once(second, 'close')
+            deliver(agent, { type: 'network:unwatch', sessionId: agent.sessionId, watchId: 'w-2' })
+            await secondClosed
+            const third = await open('w-3')
+            const thirdClosed = once(third, 'close')
+            const ws = (agent as unknown as { ws: WebSocket }).ws
+            ws.terminate()
+            await thirdClosed
+          } finally { await cleanup() }
+        })
+
+        it.each<[string | Buffer, string]>([
+          [Buffer.concat([Buffer.from('{"error":"'), Buffer.from([0xff]), Buffer.from('"}\n')]), 'Invalid network inspection service record'],
+          ['{"entry":{"url":"oops"}}\n', 'Invalid network inspection service entry'],
+          ['!\n', 'Invalid network inspection service record'],
+          ['A'.repeat(98 * 1024), 'Network inspection service sent an oversized record'],
+        ])('rejects an invalid service frame (%#)', async (frame, message) => {
+          const { agent, send, open, cleanup } = await fixture()
+          try {
+            const peer = await open('bad')
+            const closed = once(peer, 'close')
+            peer.write(frame)
+            await closed
+            expect(send).toHaveBeenCalledWith({ type: 'network:inspection-error', sessionId: agent.sessionId, watchId: 'bad', message })
+          } finally { await cleanup() }
+        })
       })
 
       describe('app log watch', () => {

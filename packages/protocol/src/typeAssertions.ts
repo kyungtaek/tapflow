@@ -25,7 +25,7 @@ import type {
   UiKeyboardRequest, UiKeyboardResponse, DeviceKeyboardSet, DeviceKeyboardSetDone, DeviceKeyboardSetError,
   DeviceRunReset, DeviceRunResetDone, DeviceRunResetError,
   CaptureObserve, CaptureObserveDone, CaptureObserveError, CaptureObservation,
-  NetworkRequestState,
+  NetworkRequestState, NetworkWatch, NetworkUnwatch, NetworkSubscribe, NetworkUnsubscribe, NetworkStarted, NetworkStopped, NetworkEntry, NetworkInspectionError,
   InputPosture, DevicePostures,
   WatchStart, WatchStop, WatchStarted, WatchRefused, WatchHolderLeft, WatchEnded, WatchAction, SessionActivity,
 } from './index.js'
@@ -280,3 +280,12 @@ type AgentProduced = (AgentControlOutbound | StreamToRelay)['type']
 type AssertTrue<T extends true> = T
 type NoOverlap<A, B> = [Extract<A, B>] extends [never] ? true : false
 export type _BrowserSendsNothingAgentProduced = AssertTrue<NoOverlap<BrowserToRelay['type'], AgentProduced>>
+
+export const _NetworkWatch: NetworkWatch['type'] = 'network:watch'
+export const _NetworkUnwatch: NetworkUnwatch['type'] = 'network:unwatch'
+export const _NetworkSubscribe: NetworkSubscribe['type'] = 'network:subscribe'
+export const _NetworkUnsubscribe: NetworkUnsubscribe['type'] = 'network:unsubscribe'
+export const _NetworkStarted: NetworkStarted['type'] = 'network:started'
+export const _NetworkStopped: NetworkStopped['type'] = 'network:stopped'
+export const _NetworkEntry: NetworkEntry['type'] = 'network:entry'
+export const _NetworkInspectionError: NetworkInspectionError['type'] = 'network:inspection-error'

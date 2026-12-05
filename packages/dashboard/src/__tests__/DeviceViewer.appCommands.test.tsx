@@ -45,15 +45,36 @@ const sentId = (type: string): string => {
 }
 
 /** Joined, device up, chrome delivered — and with a build, so the viewer issues an install. */
-function live(buildId?: number) {
-  render(<DeviceViewer sessionId="mine" deviceId="dev-1" buildId={buildId} />)
-  act(() => { deliver!({ type: 'session:joined', sessionId: 'mine', capabilities: [] }) })
+function live(buildId?: number, networkInspectionEnabled = false, capabilities: string[] = []) {
+  render(<DeviceViewer sessionId="mine" deviceId="dev-1" buildId={buildId} networkInspectionEnabled={networkInspectionEnabled} />)
+  act(() => { deliver!({ type: 'session:joined', sessionId: 'mine', capabilities }) })
   act(() => { deliver!({ type: 'device:ready', sessionId: 'mine', payload: { deviceId: 'dev-1' } }) })
   act(() => { deliver!({ type: 'session:chrome', sessionId: 'mine', payload: CHROME }) })
 }
 
 describe('DeviceViewer only acts on app-command replies it asked for', () => {
   beforeEach(() => { send.mockClear(); deliver = null })
+
+  it('subscribes from the holder after its build is installed and clears on agent loss', async () => {
+    live(7, true, ['network-inspection'])
+    expect(screen.queryByRole('button', { name: 'Network traffic' })).toBeNull()
+    act(() => { deliver!({ type: 'app:install-done', sessionId: 'mine', requestId: sentId('app:install') }) })
+    act(() => { screen.getByRole('button', { name: 'Network traffic' }).click() })
+    const requestId = sentId('network:subscribe')
+    act(() => {
+      deliver!({ type: 'network:started', sessionId: 'mine', requestId, watchId: 'current' })
+      deliver!({ type: 'network:entry', sessionId: 'mine', watchId: 'current', entry: {
+        id: '1', startedAt: '2026-12-05T00:00:00Z', method: 'GET', url: 'https://example.test/api',
+        requestHeaders: {}, responseHeaders: {}, status: 200, responseBody: 'from the simulator',
+      } })
+    })
+    const row = await screen.findByRole('button', { name: /example.test/ })
+    act(() => row.click())
+    expect(screen.getByText('from the simulator')).toBeVisible()
+    act(() => deliver!({ type: 'session:agent-away', sessionId: 'mine' }))
+    expect(screen.queryByText('from the simulator')).toBeNull()
+    expect(send).toHaveBeenCalledWith({ type: 'network:unsubscribe', sessionId: 'mine' })
+  })
 
   it('applies an install reply carrying its own correlator', () => {
     live(7)

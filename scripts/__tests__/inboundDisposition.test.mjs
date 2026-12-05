@@ -31,6 +31,7 @@ const table = readFileSync(join(root, 'packages/dashboard/lib/inboundDisposition
 
 /** Where a name in an `at:` value lives. The table names modules, not paths. */
 const FILES = {
+  NetworkInspector: 'packages/dashboard/components/device/NetworkInspector.tsx',
   DeviceViewer: 'packages/dashboard/components/DeviceViewer.tsx',
   useAgentSession: 'packages/dashboard/hooks/useAgentSession.ts',
   useClipboardBridge: 'packages/dashboard/hooks/useClipboardBridge.ts',
@@ -62,7 +63,7 @@ function entries(src) {
 const table_entries = entries(table)
 
 describe('inbound disposition', () => {
-  it('parsed every entry — 42, the browser-inbound surface', () => {
+  it('parsed every entry on the browser-inbound surface', () => {
     // The compiler already refuses a missing key, so this is not the coverage assertion; it is the
     // parser's own honesty check. Without it the two assertions below pass on an empty map.
     // 29 as of #542: `device:shutdown-error` gave the shutdown pair the failure member it lacked.
@@ -70,7 +71,8 @@ describe('inbound disposition', () => {
     // `device:boot-waiting` (L2). 40 with the lease pair (S5), which the dashboard never asks for. 42 with the
     // keyboard-set pair (#1135), 44 with the run-reset pair (#1139). 45 adds `app:log`, 46 `app:log:run`. 49 with
     // MCP Flow Capture's observation (L6a), which only an MCP holder is ever sent.
-    expect(table_entries.size).toBe(49)
+    // Four inspector events report watch lifecycle and traffic to the manual holder.
+    expect(table_entries.size).toBe(53)
   })
 
   it('every entry is exactly one of at / ignored', () => {

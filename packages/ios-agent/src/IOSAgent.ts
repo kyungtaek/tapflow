@@ -10,7 +10,7 @@ import type { RunResetStep } from '@tapflowio/agent-core/utils'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, downloadBuild } from '@tapflowio/agent-core'
 import type {
   AgentControlOutbound, AgentDevicesApplied, DeviceReport, InputErrorReason, ClipboardReplyBody, OpenUrlReplyBody,
-  AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, FormFactor, ServiceTier, RunResetReport, RunResetRequest, ReachResult, ReachTarget, RelayAgentFeature, TouchLanding,
+  AppInstallReplyBody, AppLaunchReplyBody, AppLaunchToAgent, AppLogsUnwatch, AppLogsWatch, NetworkInspectionUnwatch, NetworkInspectionWatch, LaunchOptions, AppClearStateReplyBody, DeviceKeyboardSetReplyBody, DeviceRunResetReplyBody, FormFactor, ServiceTier, RunResetReport, RunResetRequest, ReachResult, ReachTarget, RelayAgentFeature, TouchLanding,
 } from '@tapflowio/protocol'
 import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 // Cross-platform button name → iOS device-chrome button name. Chrome uses hyphens and "power" (not "lock"); MCP's
@@ -147,6 +147,7 @@ import {
 } from '@tapflowio/agent-core'
 import { ScreenCaptureStreamer, type StreamFrame } from './ScreenCaptureStreamer.js'
 import { AppLogStream, APP_LOG_SOCKET_BUFFER_LIMIT, defaultAppLogStreamDeps, inertAppLogStreamDeps, type AppLogStreamDeps } from './AppLogStream.js'
+import { openInspectionLease } from './NetworkInspection.js'
 import { AppLogWatch, defaultAppLogWatchDeps, inertAppLogWatchDeps, type AppLogWatchDeps } from './AppLogWatch.js'
 import { AudioCaptureStreamer, readSimVolume, applyGain } from './AudioCaptureStreamer.js'
 import { ensureHelperApp, launchAudioHelper, isAudioSupported } from '@tapflowio/audiotap-helper'
@@ -320,6 +321,7 @@ interface DeviceState {
   /** The app the relay asked to watch (`app:logs:watch`): wanted state, kept while the stream is down (a boot, a
    *  shutdown) and raised again when the device is ready. */
   appLogWatch: { watchId: string; bundleId: string } | null
+  networkInspection?: { watchId: string; bundleId: string; controller: AbortController }
   appLogWatcher: AppLogWatch | null
   appLogWatchGeneration: number
   /** The run the last stream of this watch left unfinished, handed to the next so it says `exited` first. */
@@ -643,7 +645,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           platform: 'ios',
           // Lets a viewer tell a clipboard-capable agent from one that predates the
           // feature, instead of inferring it from silence. See agent-core AgentCapability.
-          capabilities: AGENT_CAPABILITIES,
+          capabilities: path.isAbsolute(process.env.TAPFLOW_INSPECTION_SOCKET ?? '') ? [...AGENT_CAPABILITIES, 'network-inspection'] : AGENT_CAPABILITIES,
           agentId: getMachineId(),
           agentName: os.hostname(),
           devices: offered,
@@ -968,6 +970,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   }
 
   private cleanupDeviceState(state: DeviceState): void {
+    this.stopNetworkInspection(state)
     this.stopAppLogStream(state)
     this.stopAppLogWatcher(state)
     // Nobody records this device's touches once its session is gone: reports off, and what is on disk removed.
@@ -988,6 +991,34 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.booted = false
     state.streamWs?.close()
     state.streamWs = null
+  }
+
+  private stopNetworkInspection(state: DeviceState): void {
+    state.networkInspection?.controller.abort()
+    state.networkInspection = undefined
+  }
+
+  private watchNetwork(state: DeviceState, watchId: string, bundleId: string): void {
+    if (state.networkInspection?.watchId === watchId && state.networkInspection.bundleId === bundleId) return
+    this.stopNetworkInspection(state)
+    const sessionId = state.sessionId
+    const controller = new AbortController()
+    state.networkInspection = { watchId, bundleId, controller }
+    const fail = (message: string) => {
+      if (controller.signal.aborted) return
+      this.stopNetworkInspection(state)
+      this.sendMsg({ type: 'network:inspection-error', sessionId, watchId, message })
+    }
+    const service = process.env.TAPFLOW_INSPECTION_SOCKET
+    if (!service || !path.isAbsolute(service)) return fail('Network inspection service is not configured')
+    void this.simctl.getAppExecutablePath(state.deviceId, bundleId).then((executablePath) => {
+      if (controller.signal.aborted) return
+      openInspectionLease(service, { udid: state.deviceId, bundleId, executablePath }, controller.signal, (entry) => {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return this.stopNetworkInspection(state)
+        if (this.ws.bufferedAmount >= APP_LOG_SOCKET_BUFFER_LIMIT) return fail('Network inspection stopped because the relay is too slow')
+        this.sendMsg({ type: 'network:entry', sessionId, watchId, entry })
+      }, fail)
+    }).catch(() => fail('Could not open network inspection for the installed app'))
   }
 
   /** Takes the watch's stream down and keeps the watch: `raiseAppLogWatch` brings it back. */
@@ -1309,6 +1340,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.acceptH264 = acceptH264
     if (tier) { state.secureContext = tier.secureContext; state.external = tier.external }
     const seq = this.bumpBootSeq(state, 'superseded')
+    this.stopNetworkInspection(state)
     this.stopAppLogStream(state)
     this.stopAppLogWatcher(state)
     state.bootsInFlight.add(seq)
@@ -1948,6 +1980,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
 
     this.bumpBootSeq(state, 'shut-down')
+    this.stopNetworkInspection(state)
     this.stopAppLogStream(state)
     this.stopAppLogWatcher(state)
     // **Said here as well as in `cleanupDeviceState`, because this path does not go through it.**
@@ -3490,6 +3523,19 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // The app the tree is read for: the last launched or installed (`lastBundleIds`), as `/tree` and `/field` are.
         void this.uiTreeReader.reach(state.deviceId, this.lastBundleIds.get(state.deviceId) ?? '', targets)
           .then(answer, (e: unknown) => answer(targets.map(() => ({ state: 'unknown', reason: firstLine(e) }))))
+        break
+      }
+      case 'network:watch': {
+        const { watchId, bundleId, deviceId } = msg as Partial<NetworkInspectionWatch>
+        const state = this.deviceStates.get(msg.sessionId)
+        if (!state || deviceId !== state.deviceId || typeof watchId !== 'string' || !watchId || typeof bundleId !== 'string' || !bundleId) break
+        this.watchNetwork(state, watchId, bundleId)
+        break
+      }
+      case 'network:unwatch': {
+        const { watchId } = msg as Partial<NetworkInspectionUnwatch>
+        const state = this.deviceStates.get(msg.sessionId)
+        if (state?.networkInspection && state.networkInspection.watchId === watchId) this.stopNetworkInspection(state)
         break
       }
       case 'app:logs:watch': {

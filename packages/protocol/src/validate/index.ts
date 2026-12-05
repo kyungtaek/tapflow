@@ -58,7 +58,7 @@ import type {
   AppLogRun,
   AppClearStateError, AppInstallDone, AppInstallError, AppInstallToRelay, AppLaunchDone,
   AppLaunchError, AppLaunchToRelay, RunResetItem, RunResetReport, ServiceTier, ClipboardData, ClipboardError, ClipboardRead, ClipboardWrite,
-  NetworkError, NetworkSet, NetworkState,
+  NetworkError, NetworkSet, NetworkState, NetworkInspectionEntry, NetworkEntry, NetworkSubscribe, NetworkUnsubscribe,
   ClipboardWriteDone, DeviceBoot, DeviceBootError, DeviceLease, DeviceBooting, DeviceReady, DeviceShutdown,
   DeviceShutdownDone, DeviceShutdownError, InputButton, InputDone, InputError, InputKey, InputKeyboardToggle,
   InputPinchEnd, InputPinchMove, InputPinchStart, InputPosture, InputRotate, InputTouchCancel, InputTouchEnd, InputTouchMove,
@@ -99,6 +99,20 @@ const runResetReport = z.object({ done: runResetItems, failed: runResetItems })
 
 const sessionId = z.string().min(1)
 const requestId = z.string().min(1)
+
+const inspectionHeaders = z.record(z.string().min(1).max(256), z.string().max(2048))
+  .refine(headers => Object.keys(headers).length <= 64)
+const inspectionEntry = z.object({
+  id: z.string().min(1).max(128), startedAt: z.iso.datetime({ offset: true }), method: z.string().min(1).max(32),
+  url: z.string().max(8192).regex(/^https?:\/\//i), status: z.number().int().min(100).max(599).optional(),
+  durationMs: z.number().nonnegative().optional(), requestHeaders: inspectionHeaders, responseHeaders: inspectionHeaders,
+  requestBody: z.string().max(32768).optional(), responseBody: z.string().max(32768).optional(),
+  error: z.string().max(2048).optional(), truncated: z.boolean().optional(),
+}).strict().refine(entry => new TextEncoder().encode(JSON.stringify(entry)).length <= 96 * 1024)
+
+export function isNetworkInspectionEntry(value: unknown): value is NetworkInspectionEntry {
+  return inspectionEntry.safeParse(value).success
+}
 
 const point = z.object({ x: z.number(), y: z.number() })
 const space = z.literal('frame').optional()
@@ -151,6 +165,8 @@ const envCo = <T extends string>(type: T) =>
 // these shapes.
 
 const BROWSER_INBOUND = {
+  'network:subscribe': envCo('network:subscribe'),
+  'network:unsubscribe': env('network:unsubscribe'),
   'agents:list': z.object({ type: z.literal('agents:list') }),
   // `clientKind` optional: a client that predates it joins as before, and is simply not watchable. A kind
   // this relay does not know is a newer client, not a broken one — the field goes and the join stands, as
@@ -510,7 +526,9 @@ const AGENT_FORWARDED = {
   }),
 } as const
 
-const AGENT_INBOUND = { ...AGENT_CONSUMED, ...AGENT_FORWARDED } as const
+const AGENT_INBOUND = {
+  'network:entry': z.object({ type: z.literal('network:entry'), sessionId, watchId: z.string().min(1).max(128), entry: inspectionEntry }).strict(),
+  'network:inspection-error': z.object({ type: z.literal('network:inspection-error'), sessionId, watchId: z.string().min(1).max(128), message: z.string().max(2048) }).strict(), ...AGENT_CONSUMED, ...AGENT_FORWARDED } as const
 
 // ── stream → relay ───────────────────────────────────────────────────────────
 //
@@ -722,6 +740,9 @@ type _StreamInventsNothing = Assert<IsEmpty<Exclude<StreamKeys, import('../index
 type V<K extends keyof typeof INBOUND, I> = SchemaExact<(typeof INBOUND)[K], I>
 type E<K extends keyof typeof INBOUND, I extends { type: string }> = SchemaExact<(typeof INBOUND)[K], EnvelopeOf<I>>
 
+type _InspectionUpdate = Assert<V<'network:entry', NetworkEntry>>
+type _InspectionSubscribe = Assert<V<'network:subscribe', NetworkSubscribe>>
+type _InspectionUnsubscribe = Assert<V<'network:unsubscribe', NetworkUnsubscribe>>
 type _AgentsList = Assert<V<'agents:list', AgentsList>>
 type _SessionStart = Assert<V<'session:start', SessionStart>>
 type _SessionEnd = Assert<V<'session:end', SessionEnd>>

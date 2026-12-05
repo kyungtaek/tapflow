@@ -19,6 +19,7 @@ import { Pencil } from 'lucide-react'
 import { avatarColors } from '@/lib/avatar'
 import { useAuth } from '@/hooks/useAuth'
 import { VideoStorageCard } from '@/components/settings/VideoStorageCard'
+import { NetworkInspectionSetting } from '@/components/settings/NetworkInspectionSetting'
 import { AppsCard } from '@/components/settings/AppsCard'
 import { FlowCaptureCard } from '@/components/settings/FlowCaptureCard'
 
@@ -205,6 +206,9 @@ export function DefaultSettings() {
       )}
 
       {/* Flow run videos — Admin only, from the same settings read as the workspace */}
+      {isAdmin && typeof settingsQuery.data?.network_inspection_enabled === 'boolean' && (
+        <NetworkInspectionSetting enabled={settingsQuery.data.network_inspection_enabled} />
+      )}
       {isAdmin && settingsQuery.data && <VideoStorageCard settings={settingsQuery.data} />}
 
       {/* Profile — everyone */}
