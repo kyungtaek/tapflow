@@ -1,5 +1,7 @@
 # iOS Simulator network inspection
 
+[회사 CI Mac 설치 및 HTTPS 요청 확인 가이드 (한국어)](./README.ko.md)
+
 The Bogota QA agent owns the signing key for `bogota-ca.pem`. The PEM in this directory contains the public certificate. A Simulator that trusts it can accept test-server certificates issued by that agent. Installing this certificate does not configure a traffic collector.
 
 ## Install on a disposable QA Simulator
