@@ -120,6 +120,12 @@ The info card to the right of the device shows the session's state.
 
 The panel on the right of the page has two tabs, [Comments](/testing/comments) (**Comments**) and [Recordings](/testing/screenshots-and-recordings#recordings) (**Recordings**).
 
+### Inspect network traffic {#network-traffic}
+
+Once the build is installed on a [configured iOS simulator](/operate/environment-setup#ios-network-inspection), open **Network traffic** beside **App logs** in the info card. When **Listening for requests** appears, perform the action in the app that calls the API. Select a request to see its HTTP status, headers and body previews. If the list stays empty, leave the tab open, relaunch the app and try again with a fresh connection. An app that uses certificate pinning or bypasses the proxy may have no entries.
+
+Filter by **Domain**, **URL**, **HTTP status** or **Keyword**. You can switch to **App logs** while requests arrive, or drag the lower-right handle to resize the panel. The current capture keeps up to 1,000 requests or 16 MiB and drops the oldest entries first. **Save HAR** downloads all retained entries, including rows hidden by a filter. Exports can contain sensitive app data. Wait for in-flight requests to finish before using **Clear** or **Stop capture**, as either can close app connections. Save what you need before clearing, stopping or leaving the session.
+
 ## Keyboard shortcuts {#keyboard-shortcuts}
 
 Common actions have shortcuts: <kbd>⌘</kbd> <kbd>K</kbd> opens the [deep link](/testing/deep-links) box, <kbd>⌘</kbd> <kbd>S</kbd> takes a [screenshot](/testing/screenshots-and-recordings#screenshots), and <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Y</kbd> starts or stops a [recording](/testing/screenshots-and-recordings#recordings). They do not work while the cursor is in one of the dashboard's text fields, or while the **Capture flow** dialog is open. Every shortcut is in [Keyboard shortcuts](/reference/keyboard-shortcuts#qa-session).

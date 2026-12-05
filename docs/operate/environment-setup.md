@@ -73,3 +73,34 @@ setup also writes two settings to `~/.zshrc` or `~/.bashrc`, whichever your shel
 ## Devices start when a session opens {#booting-is-automatic}
 
 setup prepares devices that can start; it does not start them. When a teammate opens a QA Session on a device, the agent starts it, so you do not need to start one yourself after setup.
+
+## Enable HTTPS inspection on a QA simulator {#ios-network-inspection}
+
+To see an app’s HTTP requests in a manual QA session, run the collector on the Mac that runs the iOS simulator. Use a tapflow checkout that includes `scripts/network-inspection` and run the commands from its root as the macOS user who runs the iOS agent. The collector needs Python 3.12 or later with `venv` and `pip`. Teammates only need their browsers.
+
+1. Run `xcrun simctl list devices available`. Copy the UDID of a dedicated QA simulator, then boot it. Create a certificate authority (CA) once for the account running the agent on this Mac. If it already has a CA, skip the last command and use its previously confirmed fingerprint in step 2.
+
+   ```sh
+   UDID='<simulator-udid>'
+   xcrun simctl bootstatus "$UDID" -b
+   scripts/network-inspection/create-ca.sh
+   ```
+
+2. Use the confirmed SHA-256 fingerprint (printed by the creation script for a new CA) to install the public certificate in that simulator. Repeat the install for each simulator you intend to inspect. The signing key stays in `~/.tapflow/inspection-pki/ca.key` on the Mac. Keep the key, certificate and fingerprint out of the repository.
+
+   ```sh
+   scripts/network-inspection/install-ca.sh "$UDID" "$HOME/.tapflow/inspection-pki/ca.pem" '<sha256-fingerprint>'
+   PYTHON=python3.12 scripts/network-inspection/setup-collector.sh --start
+   ```
+
+3. Set `TAPFLOW_INSPECTION_SOCKET` in the environment that starts the iOS agent, then restart it. On a single Mac, build the checkout with `pnpm install --frozen-lockfile` and `pnpm build`, then run:
+
+   ```sh
+   export TAPFLOW_INSPECTION_SOCKET="$HOME/.tapflow/inspection-pki/agent.sock"
+   node packages/cli/bin/tapflow.js start --platform ios --device "$UDID"
+   ```
+
+4. In macOS **System Settings → Network → active service → Details → Proxies**, record the current settings. On a shared Mac, have the network operator route the QA API hostnames to `PROXY 127.0.0.1:49181` in the existing proxy auto-configuration (PAC) file. See `scripts/network-inspection/qa-domains.pac` for a hostname rule. On a dedicated Mac with direct internet access and a local relay on port 4000, **Automatic proxy configuration** can use `http://127.0.0.1:4000/tapflow-inspection.pac`. That PAC routes other fully qualified web destinations on the Mac through the collector too.
+5. If teammates connect over the network, [serve the dashboard over HTTPS](/operate/https) and use `wss://` for any remote agent connection. These connections carry decrypted request and response data. In **Settings → Default**, enable **Allow network inspection** as an Admin. [Open Network traffic in a QA session](/testing/qa-session#network-traffic) and trigger a fresh request. To try a sample, run `scripts/network-inspection/sample/build.sh` from the checkout and upload the ZIP it prints. The sample’s **Send HTTPS request** button fetches public JSON from `jsonplaceholder.typicode.com` through the collector. It can be tested before changing the Mac’s proxy settings.
+
+Turning off **Allow network inspection** ends active captures. To retire the collector, restore the Mac’s previous proxy routing before stopping the service. The simulator continues to trust the CA until you remove that trust or retire the simulator.
