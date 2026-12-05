@@ -122,3 +122,16 @@ Use a dedicated emulator on the agent Mac. During a capture, Android’s system 
 For a test APK, run `scripts/network-inspection/android-sample/build.sh` on a development machine with the Android SDK and JDK. Upload the APK it prints and tap **Send HTTPS request**. The sample trusts the local public CA for its public JSON test endpoint. You can build a second package with `build.sh "$HOME/.tapflow/inspection-pki/ca.pem" control` to check app isolation.
 
 Closing capture restores the proxy. After an abrupt emulator or host crash, a stale proxy can keep the emulator offline. Before starting another capture, use the recovery command in `scripts/network-inspection/README.md` on the agent Mac.
+
+### Use the iOS and Android samples on one relay
+
+If the iOS setup above already serves App Center on port 4000, keep it running. After setting up the Android worker, open a second terminal on the same Mac. From the same checkout, connect the Android agent to that relay:
+
+```sh
+export TAPFLOW_ANDROID_INSPECTION_COMMAND="$HOME/.tapflow/inspection-runtime/android-inspector"
+node packages/cli/bin/tapflow.js agent start --platform android --relay ws://127.0.0.1:4000
+```
+
+If the Android SDK is outside its default location, set `ANDROID_HOME` for both the relay and the Android agent. The relay uses the SDK build tools to identify uploaded APKs.
+
+On the Mac, sign in at `http://127.0.0.1:4000/app-center` and upload the iOS sample ZIP and Android sample APK. Select **Probe** for iOS or **Inspection probe** for Android. Start QA, pick the device, and open **Network traffic**. Once the panel is listening, tap **Send HTTPS request** in the sample and select the request to see its status and response body.

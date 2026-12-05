@@ -27,3 +27,7 @@ Two sample APKs with distinct package UIDs ran on an Android 15 AOSP ARM64 emula
 | Stop | The emulator’s global proxy settings matched their pre-capture values after Stop. The temporary ADB reverse mapping was gone. |
 
 This run used the platform HTTPS client with fresh connections. Other emulator images and networking libraries need their own verification.
+
+## Both samples on one relay
+
+On 2026-12-06, one signed-in Chrome session opened both samples from App Center on port 4000. The iOS simulator and Android emulator each sent an HTTPS GET to `/todos/1`. Each session’s Network traffic panel showed HTTP 200 and a JSON response with `id` equal to `1`.

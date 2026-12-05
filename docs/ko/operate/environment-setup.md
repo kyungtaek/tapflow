@@ -124,3 +124,16 @@ setup은 시작할 수 있는 기기를 준비하며 기기를 시작하지는 �
 샘플로 확인하려면 Android SDK와 JDK가 있는 개발 머신에서 `scripts/network-inspection/android-sample/build.sh`를 실행하세요. 출력된 APK를 올리고 **Send HTTPS request**를 누르세요. 샘플은 공개 JSON 테스트 도메인에 한해 이 Mac의 공개 CA를 신뢰합니다. 같은 스크립트에 `"$HOME/.tapflow/inspection-pki/ca.pem" control`을 넘기면 비교용 패키지도 만들 수 있습니다.
 
 캡처를 닫으면 기존 프록시 설정을 복원합니다. 호스트나 에뮬레이터가 비정상 종료되면 이전 프록시가 남아 연결이 끊길 수 있습니다. 이 경우 다시 캡처하기 전에 에이전트 Mac에서 `scripts/network-inspection/README.md`의 Android 복구 명령을 실행하세요.
+
+### 한 릴레이에서 iOS와 Android 샘플 테스트하기
+
+위의 iOS 설정으로 4000번 포트에서 App Center를 실행 중이라면 그대로 두세요. Android 수집기를 설정한 뒤 같은 Mac에서 두 번째 터미널을 열고, 같은 저장소에서 Android 에이전트를 기존 릴레이에 연결하세요.
+
+```sh
+export TAPFLOW_ANDROID_INSPECTION_COMMAND="$HOME/.tapflow/inspection-runtime/android-inspector"
+node packages/cli/bin/tapflow.js agent start --platform android --relay ws://127.0.0.1:4000
+```
+
+Android SDK를 기본 경로 외에 설치했다면 릴레이와 Android 에이전트의 실행 환경에 모두 `ANDROID_HOME`을 설정하세요. 릴레이는 SDK 빌드 도구로 업로드한 APK를 식별합니다.
+
+Mac에서 `http://127.0.0.1:4000/app-center`에 로그인하고 iOS 샘플 ZIP과 Android 샘플 APK를 올리세요. iOS는 **Probe**, Android는 **Inspection probe**를 선택하세요. QA를 시작하고 기기를 선택한 뒤 **Network traffic**을 여세요. 패널이 수집 대기 상태가 되면 샘플 앱의 **Send HTTPS request**를 누르세요. 표시된 요청을 선택하면 상태 코드와 응답 본문을 볼 수 있습니다.
