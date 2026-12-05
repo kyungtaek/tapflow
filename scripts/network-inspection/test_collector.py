@@ -85,3 +85,15 @@ with collector_runtime(Path(sys.argv[1]), Path(sys.argv[2])) as (conf, control):
         with self.assertRaisesRegex(RuntimeError, 'owner-only'):
             with collector_runtime(self.base, self.control):
                 self.fail('accepted shared directory')
+
+class EncodedPreviewTest(unittest.TestCase):
+    def test_compressed_json_is_bounded_and_redacted(self):
+        import gzip
+        import zlib
+        from types import SimpleNamespace
+        from collector import LIMIT, preview
+        for coding, compress in [('gzip', gzip.compress), ('deflate', zlib.compress)]:
+            for raw, expected in [(b'{"token":"private"}', ('{"token": "[redacted]"}', False)),
+                                  (b'a' * (LIMIT + 1), ('', True))]:
+                message = SimpleNamespace(raw_content=compress(raw), headers={'content-type':'application/json','content-encoding':coding})
+                self.assertEqual(preview(message), expected)

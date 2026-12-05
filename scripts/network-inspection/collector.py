@@ -12,6 +12,7 @@ import re
 import signal
 import socket as sockets
 import stat
+import zlib
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from mitmproxy import ctx, options
@@ -62,9 +63,16 @@ def preview(message):
     if raw is None or len(raw) > LIMIT:
         return '', True
     media = message.headers.get('content-type', '').lower()
-    if message.headers.get('content-encoding', 'identity') != 'identity':
-        return '', True
+    coding = message.headers.get('content-encoding', 'identity').strip().lower()
     try:
+        if coding in ('gzip', 'deflate'):
+            window = zlib.MAX_WBITS + 16 if coding == 'gzip' else zlib.MAX_WBITS
+            decoder = zlib.decompressobj(window)
+            raw = decoder.decompress(raw, LIMIT + 1)
+            if len(raw) > LIMIT or not decoder.eof or decoder.unused_data:
+                return '', True
+        elif coding != 'identity':
+            return '', True
         if 'json' in media:
             body = json.dumps(redact_json(json.loads(raw)), ensure_ascii=False)
         elif 'application/x-www-form-urlencoded' in media:
@@ -74,7 +82,7 @@ def preview(message):
         else:
             return '', bool(raw)
         return body[:LIMIT], len(body) > LIMIT
-    except (ValueError, UnicodeError, RecursionError):
+    except (ValueError, UnicodeError, RecursionError, zlib.error):
         return '', True
 
 
