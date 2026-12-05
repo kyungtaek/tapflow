@@ -39,6 +39,10 @@ with tmp.open('wb') as f:
     plistlib.dump(job, f)
 os.replace(tmp, path)
 PY
-if launchctl print "$domain/$label" >/dev/null 2>&1; then launchctl bootout "$domain/$label"; fi
-launchctl bootstrap "$domain" "$plist"
+if launchctl print "$domain/$label" >/dev/null 2>&1; then
+  # The job has a stable executable and arguments. Restart it against the new installed file.
+  launchctl kickstart -k "$domain/$label"
+else
+  launchctl bootstrap "$domain" "$plist"
+fi
 echo "Installed launch agent $label. Inspect its state with launchctl print $domain/$label."
