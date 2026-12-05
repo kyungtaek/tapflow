@@ -120,6 +120,12 @@ Simulator.app을 종료하는 등 tapflow 밖에서 기기를 종료했다면 �
 
 화면 오른쪽 패널의 탭에는 [댓글](/ko/testing/comments)(**Comments**)과 [녹화](/ko/testing/screenshots-and-recordings#recordings)(**Recordings**)가 있습니다.
 
+### 네트워크 요청 확인 {#network-traffic}
+
+[수집기를 설정한 iOS 시뮬레이터](/ko/operate/environment-setup#ios-network-inspection)에 빌드를 설치하면 정보 카드의 **App logs** 옆에 **Network traffic** 탭이 나타납니다. 탭을 열고 **Listening for requests on new connections**가 표시되면 앱에서 API를 호출하는 동작을 해 보세요. 요청을 선택하면 HTTP 상태 코드, 헤더와 본문 미리보기를 볼 수 있습니다. 목록이 비어 있으면 탭을 열어 둔 채 앱을 다시 실행해 새 연결에서 요청해 보세요. 인증서 핀닝을 사용하거나 프록시를 우회하는 앱의 요청은 목록에 나타나지 않을 수 있습니다. 선택한 시뮬레이터의 앱 컨테이너에 설치된 앱만 검사할 수 있습니다.
+
+**Domain**, **URL**, **HTTP status**, **Keyword**로 목록을 좁힐 수 있습니다. **App logs** 탭을 보는 동안에도 요청은 계속 쌓입니다. 패널 크기는 오른쪽 아래 손잡이를 끌어 조절하세요. 캡처 하나에 최대 1,000건 또는 16 MiB를 보관하며, 어느 한도든 넘으면 오래된 요청부터 지웁니다. **Save HAR**를 누르면 필터로 가려진 항목까지 파일에 저장합니다. 파일에는 앱의 민감한 데이터가 포함될 수 있습니다. **Clear**를 누르면 기록이 지워지고 새 요청은 계속 표시됩니다. **Stop capture**는 앱 연결을 끊을 수 있으므로 업로드나 다운로드가 끝난 뒤 누르세요. 필요한 항목은 목록을 지우거나 수집을 중지하거나 세션을 나가기 전에 저장하세요.
+
 ## 키보드 단축키 {#keyboard-shortcuts}
 
 자주 쓰는 동작에는 단축키가 있습니다. <kbd>⌘</kbd> <kbd>K</kbd>로 [딥 링크](/ko/testing/deep-links) 입력란을 열고 <kbd>⌘</kbd> <kbd>S</kbd>로 [스크린샷](/ko/testing/screenshots-and-recordings#screenshots)을 찍으며 <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Y</kbd>로 [녹화](/ko/testing/screenshots-and-recordings#recordings)를 시작하거나 중지합니다. 대시보드의 텍스트 필드에 커서가 있거나 **Capture flow** 대화상자가 열려 있으면 단축키가 작동하지 않습니다. 전체 단축키는 [키보드 단축키](/ko/reference/keyboard-shortcuts#qa-session)를 참고하세요.

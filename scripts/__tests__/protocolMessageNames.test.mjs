@@ -154,6 +154,8 @@ const NAME_EXCEPTIONS = new Map([
   // this message carries. Renaming that one is a breaking change to a published type that `agent-core`,
   // `relay` and `dashboard` all re-export, so the message takes a different name instead.
   ['AgentResourceReport', 'agent:resources'],
+  // The browser failure may correlate a pre-ready subscription by requestId; an agent always names its watch.
+  ['NetworkInspectionErrorToRelay', 'network:inspection-error'],
   ['AppInstallToAgent', 'app:install'],
   ['AppInstallToRelay', 'app:install'],
   ['AppLaunchToAgent', 'app:launch'],
@@ -191,7 +193,7 @@ describe('protocol message interfaces', () => {
     // session's holder. 106 adds the app log watch: `AppLogsWatch`, `AppLogsUnwatch` (relay → agent) and `AppLogRun`, a
     // run boundary in a watch's stream. 110 with MCP Flow Capture's observation (L6a): `CaptureObserve` (browser →
     // relay → agent), and the relay's `CaptureObserveDone`, `CaptureObserveError` and `CaptureObservation`.
-    expect(messages.size).toBe(110)
+    expect(messages.size).toBe(120)
     // `InputKey` predates L1 and has always been named; it must be in here too.
     expect(messages.has('InputKey')).toBe(true)
   })
@@ -280,7 +282,7 @@ describe('protocol message interfaces', () => {
     }
     expect(offenders).toEqual([])
     // Pinned so an exception cannot be added quietly to make a rename compile.
-    expect(NAME_EXCEPTIONS.size).toBe(6)
+    expect(NAME_EXCEPTIONS.size).toBe(7)
   })
 
   // Failures addressed to a *request*, not to a session: the relay resolves both by `requestId` alone
@@ -305,7 +307,7 @@ describe('protocol message interfaces', () => {
     // 12 with `watch:refused`. The other three `watch:*` replies are not failures and carry `sessionId` directly.
     // 13 with `device:keyboard-set-error` (#1135), 14 with `device:run-reset-error` (#1139), 15 with
     // `capture:observe-error` (L6a).
-    expect([...messages].filter(([, m]) => m.extends === 'SessionScoped')).toHaveLength(15)
+    expect([...messages].filter(([, m]) => m.extends === 'SessionScoped')).toHaveLength(17)
     // `error` is the ninth, as of L5d. Pinned by name rather than only by the count, because the count alone
     // would be satisfied by any new member and this is the one whose membership was argued.
     expect(messages.get('GenericError')).toMatchObject({ literal: 'error', extends: 'SessionScoped' })

@@ -1,12 +1,15 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { randomUUID } from 'node:crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { WebSocket } from 'ws'
+import { systemTimerScheduler } from '../lib/trailingRequester'
 import { RelayServer } from '../RelayServer'
+import { signJwt, hashPat } from '../middleware/auth'
 import { closeDb, getDb, initDb } from '../db'
 import { barrier, waitForOpen, waitForType, waitForTypeOrNull } from '@tapflowio/test-utils'
-import type { AgentRegistered, AppLogsUnwatch, AppLogsWatch, BrowserInbound } from '@tapflowio/protocol'
+import type { AgentRegistered, AppLogsUnwatch, AppLogsWatch, BrowserInbound, NetworkWatch } from '@tapflowio/protocol'
 
 describe('app log routing', () => {
   let server: RelayServer
@@ -99,22 +102,22 @@ describe('app log routing', () => {
   })
 
   describe('app log watch', () => {
-    const open = async () => {
-      const socket = new WebSocket(`ws://localhost:${port}`)
+    const open = async (headers: Record<string, string> = {}) => {
+      const socket = new WebSocket(`ws://localhost:${port}`, { headers })
       await waitForOpen(socket)
       return socket
     }
-    const register = async (capabilities: string[] = ['app-logs', 'app-log-watch']) => {
-      const agent = await open()
+    const register = async (capabilities: string[] = ['app-logs', 'app-log-watch'], headers: Record<string, string> = {}, agentName = 'watcher') => {
+      const agent = await open(headers)
       agent.send(JSON.stringify({
-        type: 'agent:register', platform: 'ios', agentName: 'watcher', capabilities,
+        type: 'agent:register', platform: 'ios', agentName, capabilities,
         devices: [{ id: 'device-1', name: 'iPhone', platform: 'ios', status: 'booted' }],
       }))
       const registered = await waitForType<AgentRegistered>(agent, 'agent:registered')
       return { agent, sessionId: registered.registeredSessions[0]!.sessionId, features: registered.features }
     }
-    const join = async (sessionId: string, clientKind: 'dashboard' | 'mcp' = 'dashboard') => {
-      const browser = await open()
+    const join = async (sessionId: string, clientKind: 'dashboard' | 'mcp' = 'dashboard', headers = {}) => {
+      const browser = await open(headers)
       browser.send(JSON.stringify({ type: 'session:start', sessionId, clientKind }))
       await waitForType(browser, 'session:joined')
       return browser
@@ -130,6 +133,178 @@ describe('app log routing', () => {
       await done
       return buildId
     }
+
+    describe('network inspection', () => {
+      let cookie: string
+      beforeAll(() => {
+        const email = 'inspector@example.test'
+        const userId = Number(getDb().prepare("INSERT INTO users(email, role) VALUES (?, 'Admin')").run(email).lastInsertRowid)
+        cookie = 'tapflow_token=' + signJwt({ userId, email, role: 'Admin' })
+      })
+      const settings = async (value: string) => {
+        const form = new FormData()
+        form.set('network_inspection_enabled', value)
+        return (await fetch(`http://localhost:${port}/api/v1/settings`, { method: 'PATCH', headers: { cookie }, body: form })).status
+      }
+      afterEach(() => {
+        getDb().prepare('UPDATE team_settings SET network_inspection_enabled = 0 WHERE id = 1').run()
+        vi.restoreAllMocks()
+      })
+      const subscribe = (browser: WebSocket, sessionId: string, requestId = 'client-1') =>
+        browser.send(JSON.stringify({ type: 'network:subscribe', sessionId, requestId }))
+      const ready = (agent: WebSocket, sessionId: string, watchId: string) =>
+        agent.send(JSON.stringify({ type: 'network:watch-ready', sessionId, watchId }))
+      const entry = { id: 'one', startedAt: '2026-12-05T00:00:00Z', method: 'GET', url: 'https://example.org/', requestHeaders: {}, responseHeaders: {} }
+      const fixture = async (holderHeaders: Record<string, string>, agentHeaders: Record<string, string> = {}) => {
+        const { agent, sessionId } = await register(['network-inspection'], agentHeaders)
+        const browser = await join(sessionId, 'dashboard', holderHeaders)
+        await install(agent, browser, sessionId)
+        return { agent, browser, sessionId }
+      }
+
+      it('requires a signed-in manual holder and a protected connection for both hops', async () => {
+        expect(await settings('true')).toBe(200)
+        const untrusted = { 'x-forwarded-for': '192.0.2.1', 'x-forwarded-proto': 'https' }
+        for (const [holderHeaders, agentHeaders, reason] of [
+          [{}, {}, /sign in/i],
+          [{ cookie, ...untrusted }, {}, /protected/i],
+          [{ cookie }, untrusted, /protected/i],
+        ] as const) {
+          const { agent, browser, sessionId } = await fixture(holderHeaders, agentHeaders)
+          subscribe(browser, sessionId)
+          expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ requestId: 'client-1', message: expect.stringMatching(reason) })
+          browser.send(JSON.stringify({ type: 'session:leave', sessionId }))
+          await barrier(browser)
+          agent.close()
+          browser.close()
+        }
+      })
+
+      it('refuses a view PAT even when its client claims to be a dashboard', async () => {
+        await settings('true')
+        const { agent, sessionId } = await register(['network-inspection'])
+        const raw = `tflw_pat_${randomUUID()}`
+        getDb().prepare("INSERT INTO personal_access_tokens (user_id, name, token_hash, scope) SELECT id, ?, ?, 'view' FROM users WHERE email = ?")
+          .run('test inspection', hashPat(raw), 'inspector@example.test')
+        const remote = vi.spyOn(server as unknown as { remoteAddressOf: () => string }, 'remoteAddressOf').mockReturnValue('192.0.2.2')
+        const holder = await join(sessionId, 'dashboard', { authorization: `Bearer ${raw}` })
+        remote.mockRestore()
+        subscribe(holder, sessionId)
+        expect(await waitForType(holder, 'network:inspection-error')).toMatchObject({ message: expect.stringMatching(/sign in/i) })
+        agent.close()
+        holder.close()
+      })
+
+      it('ends a local inspection when its user loses access and refuses to reopen it', async () => {
+        await settings('true')
+        const email = 'local-inspection@example.test'
+        const userId = Number(getDb().prepare("INSERT INTO users(email, role) VALUES (?, 'Viewer')").run(email).lastInsertRowid)
+        const userCookie = 'tapflow_token=' + signJwt({ userId, email, role: 'Viewer' })
+        const { agent, browser, sessionId } = await fixture({ cookie: userCookie })
+        subscribe(browser, sessionId)
+        const { watchId } = await waitForType<NetworkWatch>(agent, 'network:watch')
+        ready(agent, sessionId, watchId)
+        expect(await waitForType(browser, 'network:started')).toMatchObject({ watchId })
+        const removed = await fetch(`http://localhost:${port}/api/v1/team/members/${userId}`, { method: 'DELETE', headers: { cookie } })
+        expect(removed.ok).toBe(true)
+        expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ watchId, message: expect.stringMatching(/sign in/i) })
+        expect(await waitForType(agent, 'network:unwatch')).toMatchObject({ watchId })
+        subscribe(browser, sessionId, 'again')
+        expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ requestId: 'again', message: expect.stringMatching(/sign in/i) })
+        agent.close()
+        browser.close()
+      })
+
+      it('waits for the current watch acknowledgement and stops on overflow or revocation', async () => {
+        const { agent, sessionId, browser } = await fixture({ cookie })
+        subscribe(browser, sessionId)
+        expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ message: expect.stringMatching(/disabled/i) })
+        expect(await settings('invalid')).toBe(400)
+        expect(await settings('true')).toBe(200)
+        const outsider = await open({ cookie })
+        subscribe(outsider, sessionId)
+        expect(await waitForType(outsider, 'network:inspection-error')).toMatchObject({ message: expect.stringMatching(/holder/i) })
+        outsider.close()
+        subscribe(browser, sessionId)
+        const { watchId, bundleId } = await waitForType<NetworkWatch>(agent, 'network:watch')
+        expect(bundleId).toBe('com.example.logs')
+        ready(agent, sessionId, 'stale')
+        agent.send(JSON.stringify({ type: 'network:entry', sessionId, watchId, entry }))
+        await barrier(agent)
+        await barrier(browser)
+        expect(await waitForTypeOrNull(browser, 'network:started', 0)).toBeNull()
+        expect(await waitForTypeOrNull(browser, 'network:entry', 0)).toBeNull()
+        ready(agent, sessionId, watchId)
+        expect(await waitForType(browser, 'network:started')).toEqual({ type: 'network:started', sessionId, watchId, requestId: 'client-1' })
+        agent.send(JSON.stringify({ type: 'network:entry', sessionId, watchId, entry }))
+        expect(await waitForType(browser, 'network:entry')).toMatchObject({ watchId, entry })
+        const held = (server as unknown as { sessions: { get(id: string): { browserSocket: WebSocket } } }).sessions.get(sessionId).browserSocket
+        Object.defineProperty(held, 'bufferedAmount', { get: () => 1 << 30 })
+        agent.send(JSON.stringify({ type: 'network:entry', sessionId, watchId, entry }))
+        expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ watchId, message: expect.stringMatching(/incomplete/i) })
+        expect(await waitForType(agent, 'network:unwatch')).toMatchObject({ watchId })
+        subscribe(browser, sessionId, 'client-2')
+        const next = await waitForType<NetworkWatch>(agent, 'network:watch')
+        expect(next.watchId).not.toBe(watchId)
+        expect(await settings('false')).toBe(200)
+        expect(await waitForType(agent, 'network:unwatch')).toMatchObject({ watchId: next.watchId })
+        expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ requestId: 'client-2' })
+        agent.close()
+        browser.close()
+      })
+
+      it('correlates a collector refusal before ready and unwatches on a later unsubscribe', async () => {
+        await settings('true')
+        const { agent, browser, sessionId } = await fixture({ cookie })
+        const { agent: otherAgent } = await register(['network-inspection'], {}, 'other-device-agent')
+        subscribe(browser, sessionId)
+        const first = await waitForType<NetworkWatch>(agent, 'network:watch')
+        ready(otherAgent, sessionId, first.watchId)
+        await barrier(otherAgent)
+        await barrier(browser)
+        // Without the agent binding this would deliver 'started' and the error would name a watch.
+        agent.send(JSON.stringify({ type: 'network:inspection-error', sessionId, watchId: first.watchId, message: 'Collector unavailable' }))
+        expect(await waitForType(browser, 'network:inspection-error')).toEqual({
+          type: 'network:inspection-error', sessionId, requestId: 'client-1', message: 'Collector unavailable',
+        })
+        expect(await waitForType(agent, 'network:unwatch')).toMatchObject({ watchId: first.watchId })
+
+        subscribe(browser, sessionId, 'retry')
+        const next = await waitForType<NetworkWatch>(agent, 'network:watch')
+        ready(agent, sessionId, next.watchId)
+        expect(await waitForType(browser, 'network:started')).toMatchObject({ watchId: next.watchId, requestId: 'retry' })
+        browser.send(JSON.stringify({ type: 'network:unsubscribe', sessionId }))
+        expect(await waitForType(agent, 'network:unwatch')).toMatchObject({ watchId: next.watchId })
+        expect(await waitForType(browser, 'network:stopped')).toMatchObject({ watchId: next.watchId })
+        otherAgent.close()
+        agent.close()
+        browser.close()
+      })
+
+      it('expires a pending watch and ignores an acknowledgement after its deadline', async () => {
+        await settings('true')
+        const { agent, browser, sessionId } = await fixture({ cookie })
+        // Hold only the inspection deadline. Socket round trips and the heartbeat stay on real time.
+        let expire: (() => void) | undefined
+        const schedule = vi.spyOn(systemTimerScheduler, 'schedule').mockImplementation((callback, delay) => {
+          expect(delay).toBe(10_000)
+          expire = callback
+          return setTimeout(() => {}, 60_000).unref()
+        })
+        subscribe(browser, sessionId)
+        const { watchId } = await waitForType<NetworkWatch>(agent, 'network:watch')
+        expect(schedule).toHaveBeenCalledTimes(1)
+        expire!()
+        expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ requestId: 'client-1', message: expect.stringMatching(/timed out/i) })
+        expect(await waitForType(agent, 'network:unwatch')).toMatchObject({ watchId })
+        ready(agent, sessionId, watchId)
+        await barrier(agent)
+        await barrier(browser)
+        expect(await waitForTypeOrNull(browser, 'network:started', 0)).toBeNull()
+        agent.close()
+        browser.close()
+      })
+    })
 
     it('says it takes watches, and watches the installed app for a dashboard holder', async () => {
       const { agent, sessionId, features } = await register()

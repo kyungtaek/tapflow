@@ -638,3 +638,22 @@ describe('a touch landing', () => {
     expect(directionOf('capture:landed')).toBe('agent')
   })
 })
+
+describe('network inspection', () => {
+  it('routes a collector acknowledgement only from an agent and requires its watch ID', () => {
+    const ready = { type: 'network:watch-ready', sessionId: 's', watchId: 'w' }
+    ok(ready)
+    expect(directionOf('network:watch-ready')).toBe('agent')
+    fail({ ...ready, watchId: '' })
+  })
+
+  it('accepts a bounded HTTP transaction and rejects oversized bodies and non-HTTP URLs', () => {
+    const entry = { id: 'r', startedAt: '2026-12-05T00:00:00.000Z', method: 'GET', url: 'https://example.org/', requestHeaders: {}, responseHeaders: {} }
+    const message = { type: 'network:entry', sessionId: 's', watchId: 'w', entry }
+    ok(message)
+    fail({ ...message, entry: { ...entry, responseBody: 'x'.repeat(32769) } })
+    fail({ ...message, entry: { ...entry, url: 'file:///private/etc/passwd' } })
+    fail({ ...message, watchId: '' })
+    ok({ type: 'network:subscribe', sessionId: 's' })
+  })
+})

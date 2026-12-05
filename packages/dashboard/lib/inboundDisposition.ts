@@ -46,6 +46,10 @@ type Disposition =
   | { ignored: string }
 
 export const INBOUND_DISPOSITION = {
+  'network:started': { at: 'NetworkInspector' },
+  'network:stopped': { at: 'NetworkInspector' },
+  'network:entry': { at: 'NetworkInspector' },
+  'network:inspection-error': { at: 'NetworkInspector' },
   'agents:listed': { at: 'useAgentSession, MacResources, useWatchSession' },
   'app:install-done': { at: 'DeviceViewer' },
   'app:install-error': { at: 'DeviceViewer' },

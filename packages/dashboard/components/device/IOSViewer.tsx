@@ -51,6 +51,7 @@ interface IOSViewerProps {
   launchApp: () => void;
   connected: boolean;
   joined: boolean;
+  networkInspector?: React.ReactNode;
   appLogFeed?: AppLogFeed;
   appLogsSupported?: boolean;
   deviceReady: boolean;
@@ -102,7 +103,7 @@ interface IOSViewerProps {
 
 export function IOSViewer({
   sessionId, buildId, send, openUrl, launchApp, connected, joined,
-  appLogFeed, appLogsSupported,
+  appLogFeed, appLogsSupported, networkInspector,
   deviceReady, installing, installed, installError, bootError, bootWaiting, servicesOff,
   launching, chrome, formFactor,
   binaryFrameHandlerRef, clipboardHandlerRef, clipboardSupported, networkHandlerRef, networkSupported, onRecordingUploaded,
@@ -130,6 +131,7 @@ export function IOSViewer({
     return () => { for (const [t, sendNow] of timers) { clearTimeout(t); sendNow() } };
   }, []);
   const posture = usePostureControl(send, sessionId, postures);
+  const viewerRegion = useRef<HTMLDivElement>(null);
   const [keyboardActive, setKeyboardActive] = useState(false);
   const [flashedButton, setFlashedButton] = useState<string | null>(null);
   const [hoveredButton, setHoveredButton] = useState<string | null>(null);
@@ -358,7 +360,7 @@ export function IOSViewer({
     send({ type: 'input:key', sessionId, requestId: newRequestId(), payload: { code, modifiers } })
   }, [send, sessionId])
   useClipboardBridge({
-    sessionId, send, active: keyboardActive && !captureOpen, supported: clipboardSupported,
+    sessionId, send, active: keyboardActive && !captureOpen && !deepLinkOpen, supported: clipboardSupported,
     handlerRef: clipboardHandlerRef, sendChord, onError: (m) => toast.error(m),
   })
 
@@ -371,7 +373,7 @@ export function IOSViewer({
   useEffect(() => {
     const MODIFIER_CODES = new Set(['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'MetaLeft', 'MetaRight'])
     const onKeyDown = (e: KeyboardEvent) => {
-      if (captureOpen) return
+      if (captureOpen || deepLinkOpen) return
       if (e.code === 'AltLeft' || e.code === 'AltRight') { isOptionHeld.current = true; pointerMarks.option(true); return }
       if (e.metaKey) {
         const el = document.activeElement
@@ -384,6 +386,16 @@ export function IOSViewer({
           if (e.shiftKey && e.code === 'KeyU') { e.preventDefault(); send({ type: 'input:button', sessionId, requestId: newRequestId(), payload: { name: 'home' } }); return }
           if (e.shiftKey && e.code === 'KeyK') { e.preventDefault(); if (!swKeyboardPending) onKbdToggle(); return }
         }
+      }
+      if (e.key === 'F6' && (keyboardActive || viewerRegion.current?.contains(document.activeElement))) {
+        e.preventDefault()
+        if (e.repeat) return
+        setKeyboardActive(!keyboardActive)
+        const tab = viewerRegion.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')
+        const focusControl = viewerRegion.current?.querySelector<HTMLButtonElement>('button[aria-keyshortcuts="F6"]')
+        const target = keyboardActive ? tab ?? focusControl : focusControl
+        target?.focus()
+        return
       }
       if (!keyboardActive) return
       if (MODIFIER_CODES.has(e.code)) return
@@ -404,7 +416,7 @@ export function IOSViewer({
     const onBlur = () => { if (!captureOpen && isOptionHeld.current) endPinch() }
     window.addEventListener('keydown', onKeyDown); window.addEventListener('keyup', onKeyUp); window.addEventListener('blur', onBlur)
     return () => { window.removeEventListener('keydown', onKeyDown); window.removeEventListener('keyup', onKeyUp); window.removeEventListener('blur', onBlur) }
-  }, [captureOpen, keyboardActive, clipboardSupported, send, sessionId, handleScreenshot, handleRecordToggle, handleRotate, onKbdToggle, swKeyboardPending, pointerMarks, openDeepLinkFrom])
+  }, [captureOpen, deepLinkOpen, keyboardActive, clipboardSupported, send, sessionId, handleScreenshot, handleRecordToggle, handleRotate, onKbdToggle, swKeyboardPending, pointerMarks, openDeepLinkFrom])
 
   useEffect(() => {
     if (!keyboardActive) return
@@ -641,6 +653,7 @@ export function IOSViewer({
     // should be operable from the keyboard is a real question and a separate one — #747.
     <div
       role="region"
+      ref={viewerRegion}
       aria-label="Device screen"
       className="flex items-start justify-center gap-16"
     >
@@ -688,6 +701,7 @@ export function IOSViewer({
 
         <SimulatorInfoCard
           joined={joined} fps={fps}
+          networkInspector={networkInspector}
           appLogFeed={appLogFeed}
           appLogsSupported={appLogsSupported}
           connected={connected}
@@ -695,6 +709,7 @@ export function IOSViewer({
           installing={installing} installError={installError}
           decoderUnsupported={decoderUnsupported}
           keyboardActive={keyboardActive}
+          onFocusDevice={() => setKeyboardActive(true)}
           capturingSteps={capturingSteps}
           note={isFramelessChrome(chrome)
             ? "The device frame couldn't be loaded, so its side buttons (lock, volume) are unavailable this session."

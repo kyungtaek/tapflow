@@ -104,6 +104,7 @@ export interface TeamMember {
 
 /** `GET /api/v1/settings`: the workspace the sidebar and settings both show. */
 export interface WorkspaceSettings {
+  network_inspection_enabled?: boolean
   team_name: string
   logo_url: string | null
   /** Flow run videos (A4). Absent from a relay older than them. */

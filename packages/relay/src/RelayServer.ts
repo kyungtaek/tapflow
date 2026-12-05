@@ -5,6 +5,7 @@ import os from 'os'
 import path from 'path'
 import { randomUUID } from 'crypto'
 import type { Duplex } from 'stream'
+import { TLSSocket } from 'node:tls'
 import { WebSocketServer, WebSocket } from 'ws'
 import { SessionManager, isAiClientKind } from './SessionManager.js'
 import type { AgentIdentity, InstalledBuild, Session } from './SessionManager.js'
@@ -25,7 +26,7 @@ import { Router, json, readBodyLimited } from './router.js'
 import { readReachTargets, REACH_BODY_MAX_BYTES, REACH_MS_PER_TARGET } from './lib/reach.js'
 import { requireViewAuth, requireAuth, getAuth, verifyPat, touchPat, findPat, findUser } from './middleware/auth.js'
 import { AGENT_SCOPE, VIEW_SCOPE, WS_ACCESS_CHANGED_REASON, WS_AGENT_OWNER_REASON, WS_SCOPE_REASON, classifyConnection, isAffectedBy, revalidatePrincipal, type AuthChange, type SocketPrincipal } from './lib/connectionAuth.js'
-import { isTunnelIngress, markTunnelIngress, proxiedWithoutForwardedFor, resolveClientAddress, resolveRequestClient } from './lib/clientAddress.js'
+import { isTunnelIngress, markTunnelIngress, protectedInspectionTransport, proxiedWithoutForwardedFor, resolveClientAddress, resolveRequestClient } from './lib/clientAddress.js'
 import { BuildTicketStore } from './lib/buildTickets.js'
 import { resolveBuildFile } from './lib/buildFiles.js'
 import { resolveCorsHeaders } from './lib/cors.js'
@@ -132,7 +133,7 @@ import { handleListWebhooks, handleCreateWebhook, handleUpdateWebhook, handleDel
 import { handleListComments, handleCreateComment, handleDeleteComment } from './api/comments.js'
 import { handleListMembers, handleInvite, handleUpdateMember, handleDeleteMember } from './api/team.js'
 import { handleListTokens, handleCreateToken, handleRevokeToken } from './api/tokens.js'
-import { handleGetSettings, handleUpdateSettings } from './api/settings.js'
+import { handleGetSettings, handleUpdateSettings, networkInspectionEnabled } from './api/settings.js'
 import { handleUpdateProfile } from './api/profile.js'
 import { handleUploadRecording, handleListRecordings, handleDownloadRecording, purgeExpiredRecordings } from './api/recordings.js'
 import { handleEndVideo, handleOpenVideo, handleVideoChunk, handleVideoData, handleVideoIndex, purgeRunVideos, releaseStaleVideoReservations, runVideosDirFor, videoSummaries } from './api/runVideos.js'
@@ -166,6 +167,7 @@ const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html',
   '.js': 'application/javascript',
   '.css': 'text/css',
+  '.pac': 'application/x-ns-proxy-autoconfig',
   '.json': 'application/json',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -411,6 +413,12 @@ export class RelayServer {
   private audioDropHandlers = new Map<string, () => void>()
   /** The holder request that owns each current app log stream, plus its drop warning budget. */
   private readonly appLogLaunches = new Map<string, { requestId: string; holder: WebSocket; onDrop: () => void }>()
+  private readonly inspectionTransport = new WeakSet<WebSocket>()
+  private readonly inspectionUsers = new WeakMap<WebSocket, Extract<SocketPrincipal, { via: 'cookie' }>>()
+  private readonly inspections = new Map<string, {
+    watchId: string; agent: WebSocket; holder: WebSocket; bundleId: string; requestId?: string
+    pending: ReturnType<typeof setTimeout> | null
+  }>()
   /** Each session's app log watch, for an agent naming `app-log-watch`: which app, under which id. Forwarded output
    *  naming another id is dropped. */
   private readonly appLogWatches = new Map<string, { watchId: string; bundleId: string; onDrop: () => void }>()
@@ -725,7 +733,7 @@ export class RelayServer {
 
     // settings
     this.router.get('/api/v1/settings', (req, res) => handleGetSettings(req, res, this.runVideosDir))
-    this.router.patch('/api/v1/settings', (req, res) => handleUpdateSettings(req, res, u))
+    this.router.patch('/api/v1/settings', (req, res) => handleUpdateSettings(req, res, u, () => this.stopInspections()))
     this.router.patch('/api/v1/profile', (req, res) => handleUpdateProfile(req, res, u))
     this.router.patch('/api/v1/me/preferences', (req, res) => handleUpdatePreferences(req, res, this.captures, this.flowCapturePref))
     this.router.post('/api/v1/sessions/:sessionId/capture/snapshot', (req, res, params) => handleTakeSnapshot(req, res, params, this.captures))
@@ -1008,6 +1016,7 @@ export class RelayServer {
   // interval, whatever path the change took. `onAuthChanged` is the same check run early.
   private runHeartbeat(clients: Iterable<WebSocket> = this.wss.clients): void {
     this.revalidateSockets(clients)
+    if (this.inspections.size && !networkInspectionEnabled()) this.stopInspections()
     // Agents one line each; everything else summed, because a relay waking from sleep finds every socket
     // stale at once and one line per browser tab would push the agent lines out of the log buffer.
     const others = new Map<string, number>()
@@ -1098,10 +1107,16 @@ export class RelayServer {
       }
       if (reason !== null) this.closeForAuth(ws, reason)
     }
+    // Local sockets keep their ordinary loopback privileges. An inspection still depends on the
+    // person's cookie, including when that cookie expires or their account is removed mid-capture.
+    for (const [sessionId, watch] of this.inspections) {
+      if (!this.inspectionUserIsCurrent(watch.holder, now)) this.endInspection(sessionId, 'Sign in again to inspect network traffic.')
+    }
     if (fault !== null) logger.error('socket re-validation failed:', fault)
   }
 
   private closeForAuth(ws: WebSocket, reason: string): void {
+    this.stopInspections(ws)
     this.revokedSockets.add(ws)
     this.pushLog(`WS connection closed — ${reason}`)
     ws.close(1008, reason)
@@ -1216,6 +1231,7 @@ export class RelayServer {
   }
 
   private forgetSessionState(sessionId: string): void {
+    this.endInspection(sessionId)
     this.dropHandlers.delete(sessionId)
     this.dropHandlers.delete(`${sessionId} watchers`)
     this.audioDropHandlers.delete(sessionId)
@@ -1390,13 +1406,19 @@ export class RelayServer {
       // Only an accepted token was used; a refused one keeps its "last used".
       if (pat) touchPat(pat.patId)
       userId = cookie?.userId ?? pat?.userId
-      // A loopback cookie is not re-judged later — `principals` below records remote sockets only — so a
-      // watch on loopback lasts until the socket closes even if that user is removed. The same is true of
-      // everything else such a socket does; watching adds nothing to it.
+      // Screen watching retains its existing handshake policy. Inspection can carry decrypted app
+      // bodies, so it needs a current browser credential even on loopback; a CI view PAT cannot start it.
       this.mayWatch.set(ws, cookie !== null || (!isLocal && pat !== null && pat.scopes.includes(VIEW_SCOPE)))
-      if (!isLocal) {
-        if (cookie) this.principals.set(ws, { via: 'cookie', userId: cookie.userId, jwtExp: cookie.exp, pwv: cookie.pwv })
-        else if (pat) this.principals.set(ws, { via: 'pat', userId: pat.userId, patId: pat.patId })
+      if (cookie) {
+        const principal = { via: 'cookie' as const, userId: cookie.userId, jwtExp: cookie.exp, pwv: cookie.pwv }
+        this.inspectionUsers.set(ws, principal)
+        if (!isLocal) this.principals.set(ws, principal)
+      } else if (!isLocal && pat) {
+        this.principals.set(ws, { via: 'pat', userId: pat.userId, patId: pat.patId })
+      }
+      const encrypted = request.socket instanceof TLSSocket && request.socket.encrypted
+      if (protectedInspectionTransport(socketAddr, encrypted, request.headers, viaTunnel, this.options.trustedProxies ?? [])) {
+        this.inspectionTransport.add(ws)
       }
       if (decision.role === 'first-message') {
         this.firstMessageGrants.set(ws, { mayBrowse: decision.mayBrowse, mayRegisterAgent: decision.mayRegisterAgent })
@@ -1558,6 +1580,7 @@ export class RelayServer {
           this.pushLog(`agent socket closed: ${name} (code ${code}${why}, last pong ${this.pongAgeSeconds(ws)}s ago)`)
         }
       }
+      this.stopInspections(ws)
       this.wsRoles.delete(ws)
       this.wsExternal.delete(ws)
       this.forgetShutdownRequesters(ws)
@@ -1977,7 +2000,10 @@ export class RelayServer {
         // so the install the viewer sends in answer to it already meets no record.
         // `pendingInstall` is left: every client installs after a ready, so none is in flight across a cold boot, and one
         // that were would settle itself with its own done or error.
-        if (facts.cold !== false) session.installed = undefined
+        if (facts.cold !== false) {
+          session.installed = undefined
+          this.endInspection(session.id)
+        }
         // The steps were taken on a device that has since been off; replaying them would start somewhere else.
         if (facts.cold !== false) this.captures.seal(session.id)
         if (facts.serviceTier !== undefined) this.sessions.setDeviceServiceTier(session.id, facts.serviceTier)
@@ -2001,6 +2027,29 @@ export class RelayServer {
           session.browserSocket.send(JSON.stringify(raw))
         }
         this.forwardToWatchers(session.id, raw)
+        break
+      }
+      case 'network:watch-ready': {
+        const watch = this.inspectionForAgent(ws, msg)
+        if (!watch || watch.pending === null) break
+        systemTimerScheduler.cancel(watch.pending)
+        watch.pending = null
+        this.sendTo(watch.holder, { type: 'network:started', sessionId: msg.sessionId, watchId: watch.watchId, requestId: watch.requestId })
+        break
+      }
+      case 'network:inspection-error': {
+        if (this.inspectionForAgent(ws, msg)) this.endInspection(msg.sessionId, msg.message)
+        break
+      }
+      case 'network:entry': {
+        const watch = this.inspectionForAgent(ws, msg)
+        if (!watch || watch.pending !== null) break
+        if (watch.holder.bufferedAmount >= APP_LOG_BACKPRESSURE_BYTES) {
+          this.endInspection(msg.sessionId, 'Capture incomplete: the browser could not keep up with network traffic.')
+        } else {
+          const browserSocket = watch.holder
+          browserSocket.send(JSON.stringify(raw))
+        }
         break
       }
       case 'app:log:run':
@@ -2386,6 +2435,12 @@ export class RelayServer {
       // thing a non-holder could do to someone else's session short of shutting it down, and unlike
       // a shutdown it leaves the device *looking* fine. `dispatchTarget` rather than the weaker
       // `reachableTarget` `device:shutdown` uses — there is no teardown race to accommodate.
+      case 'network:subscribe':
+        this.subscribeInspection(ws, msg)
+        break
+      case 'network:unsubscribe':
+        if (this.inspections.get(msg.sessionId)?.holder === ws) this.endInspection(msg.sessionId)
+        break
       case 'network:set': {
         const net = this.dispatchTarget(ws, msg.sessionId)
         if (net.ok) {
@@ -3255,6 +3310,8 @@ export class RelayServer {
         this.sendTo(ws, { type: 'error', sessionId: msg.sessionId, message, reason })
         return
       }
+      const inspection = this.inspections.get(session.id)
+      if (inspection && (inspection.holder !== ws || isAiClientKind(session.holderKind))) this.endInspection(session.id)
       this.captures.noteJoin(msg.sessionId, captureHolder(session))
       // A holder whose socket stopped answering can be replaced by a join before its close is seen, and the close then
       // finds no session to disarm: the newcomer's device must not stay observed for it (pre-PR review).
@@ -4030,6 +4087,73 @@ export class RelayServer {
     this.sendTo(session.agentSocket, { type: 'app:logs:watch', sessionId: session.id, watchId: watch.watchId, bundleId })
   }
 
+  private inspectionForAgent(ws: WebSocket, { sessionId, watchId }: { sessionId: string; watchId: string }) {
+    const watch = this.inspections.get(sessionId)
+    if (!watch || watch.agent !== ws || watch.watchId !== watchId) return
+    const session = this.sessions.get(sessionId)
+    if (session?.agentSocket !== ws || session.browserSocket !== watch.holder ||
+        isAiClientKind(session.holderKind) || watch.holder.readyState !== WebSocket.OPEN || !networkInspectionEnabled()) {
+      this.endInspection(sessionId)
+      return
+    }
+    return watch
+  }
+
+  private inspectionUserIsCurrent(ws: WebSocket, nowSeconds = Math.floor(systemTimerScheduler.now() / 1000)): boolean {
+    const principal = this.inspectionUsers.get(ws)
+    if (!principal) return false
+    try {
+      return revalidatePrincipal(principal, 'browser', { userPasswordVersion: findUser(principal.userId)?.pwv ?? null, pat: null }, nowSeconds) === null
+    } catch {
+      return false
+    }
+  }
+
+  private subscribeInspection(ws: WebSocket, msg: Inbound<'network:subscribe'>): void {
+    const { sessionId, requestId } = msg
+    const session = this.sessions.get(sessionId)
+    const fail = (message: string): void => this.sendTo(ws, { type: 'network:inspection-error', sessionId, requestId, message })
+    if (!networkInspectionEnabled()) return fail('Network inspection is disabled by the administrator.')
+    if (!session || session.browserSocket !== ws || isAiClientKind(session.holderKind)) return fail('A manual session holder is required.')
+    if (!this.inspectionUserIsCurrent(ws)) return fail('Sign in to inspect network traffic.')
+    if (!this.inspectionTransport.has(ws) || !this.inspectionTransport.has(session.agentSocket)) {
+      return fail('Network inspection requires protected browser and device-agent connections.')
+    }
+    if (session.agentSocket.readyState !== WebSocket.OPEN || !hasCapability(session.agentCapabilities, 'network-inspection')) {
+      return fail('The device agent does not provide network inspection.')
+    }
+    const bundleId = this.appLogWatches.get(sessionId)?.bundleId ?? this.bundleOfBuild(session.installed)
+    if (!bundleId) return fail('Install or launch a build in this session first.')
+    this.endInspection(sessionId)
+    const watchId = randomUUID()
+    const pending = systemTimerScheduler.schedule(() => {
+      if (this.inspections.get(sessionId)?.watchId === watchId) this.endInspection(sessionId, 'Timed out waiting for the network collector.')
+    }, 10_000)
+    this.inspections.set(sessionId, { watchId, bundleId, requestId, pending, agent: session.agentSocket, holder: ws })
+    this.sendTo(session.agentSocket, { type: 'network:watch', sessionId, deviceId: session.deviceId, bundleId, watchId })
+  }
+
+  private endInspection(sessionId: string, error?: string): void {
+    const watch = this.inspections.get(sessionId)
+    if (!watch) return
+    this.inspections.delete(sessionId)
+    if (watch.pending !== null) systemTimerScheduler.cancel(watch.pending)
+    if (watch.agent.readyState === WebSocket.OPEN) this.sendTo(watch.agent, { type: 'network:unwatch', sessionId, watchId: watch.watchId })
+    if (watch.holder.readyState !== WebSocket.OPEN) return
+    if (error !== undefined || watch.pending !== null) {
+      this.sendTo(watch.holder, { type: 'network:inspection-error', sessionId, requestId: watch.requestId,
+        watchId: watch.pending === null ? watch.watchId : undefined, message: error ?? 'Capture stopped before the collector was ready.' })
+    } else {
+      this.sendTo(watch.holder, { type: 'network:stopped', sessionId, watchId: watch.watchId })
+    }
+  }
+
+  private stopInspections(socket?: WebSocket): void {
+    for (const [sessionId, watch] of this.inspections) {
+      if (!socket || watch.agent === socket || watch.holder === socket) this.endInspection(sessionId)
+    }
+  }
+
   /** By id **and** stored path, as `InstalledBuild` keeps both: a deleted build's id is handed to the next upload, which
    *  is not the app on the device. */
   private bundleOfBuild(build: InstalledBuild | undefined): string | null {
@@ -4059,6 +4183,8 @@ export class RelayServer {
     session.pendingInstall = undefined
     session.installed = done ? { buildId: pending.buildId, filePath: pending.filePath } : undefined
     const installedBundle = done ? this.bundleOfBuild(pending) : null
+    const inspection = this.inspections.get(session.id)
+    if (inspection && inspection.bundleId !== installedBundle) this.endInspection(session.id)
     this.syncAppLogWatch(session, installedBundle ? { bundleId: installedBundle } : {})
     for (const waiter of pending.waiters) {
       // The agent's own reason. Its reply goes out under the original id, which a reconnected viewer has let go of.
@@ -4068,6 +4194,7 @@ export class RelayServer {
 
   /** The device may no longer have the app the record names. */
   private forgetInstall(session: Session, reason: string): void {
+    this.endInspection(session.id)
     session.installed = undefined
     this.dropPendingInstall(session, reason)
   }
@@ -4163,6 +4290,8 @@ export class RelayServer {
     // value is the request's.
     // Before the launch, so the app's first lines have a watch to land in. Normally there is one already, from the
     // install; this covers an app installed before the relay last started.
+    const inspection = this.inspections.get(sessionId)
+    if (inspection && inspection.bundleId !== build.bundle_id) this.endInspection(sessionId)
     const watched = hasCapability(session.agentCapabilities, 'app-log-watch')
     if (watched) this.syncAppLogWatch(session, { bundleId: build.bundle_id })
     this.sendTo(session.agentSocket, {

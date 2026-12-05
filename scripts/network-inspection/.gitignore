@@ -1,0 +1,8 @@
+# Installation-specific CA material and fingerprints, including accidental local copies.
+*.key
+*.pem
+*.crt
+*.cer
+*.p12
+*.pfx
+*.sha256

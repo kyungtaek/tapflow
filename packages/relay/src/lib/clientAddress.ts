@@ -1,4 +1,5 @@
 import type http from 'http'
+import { isIP } from 'node:net'
 
 // ⑤ trusted-proxy — same-host 리버스 프록시 뒤에서 loopback 무인증 우회를 막는 IP 해석.
 // classifyConnection 앞단에서 "이 연결의 실제 클라이언트 IP가 무엇이고 loopback인가"만 판정한다.
@@ -78,6 +79,35 @@ function resolveByAddress(input: ResolveClientAddressInput): ResolvedClientAddre
 /** Headers a reverse proxy adds and nothing on the relay host sends: the agent, the CLI and a browser on
  *  this Mac connect with none of them. */
 const PROXY_ONLY_HEADERS = ['forwarded', 'x-real-ip', 'x-forwarded-proto', 'x-forwarded-host', 'via'] as const
+
+/**
+ * An inspection can carry decrypted bodies. Both legs of a reverse proxy must therefore be
+ * protected: the relay observes its own socket and only an explicitly trusted single-hop proxy
+ * may attest to the other leg. It must overwrite the forwarding headers at its public edge.
+ */
+export function protectedInspectionTransport(
+  socketAddr: string,
+  encrypted: boolean,
+  headers: http.IncomingHttpHeaders,
+  viaTunnel: boolean,
+  trustedProxies: string[],
+): boolean {
+  // A tunnel client dials from loopback after crossing a network. Even a trusted public
+  // HTTPS proxy cannot attest that its hop through that tunnel to this listener was encrypted.
+  if (viaTunnel && !encrypted) return false
+  const peer = normalize(socketAddr)
+  const localPeer = isIP(peer) !== 0 && isLoopback(peer)
+  const trustedPeer = trustedProxies.includes(peer)
+  const forwarded = headers['x-forwarded-for']
+  if (trustedPeer || forwarded !== undefined || PROXY_ONLY_HEADERS.some((h) => headers[h] !== undefined)) {
+    return (localPeer || encrypted) && trustedPeer &&
+      headers['x-forwarded-proto'] === 'https' && typeof forwarded === 'string' && isIP(forwarded) !== 0
+  }
+  // A public Host on a plaintext loopback connection may have come through a local proxy.
+  const localHost = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/i.exec(headers.host ?? '')?.[1]
+  const loopbackTarget = !!localHost && (localHost.toLowerCase() === 'localhost' || localHost === '[::1]' || isIP(localHost) === 4)
+  return encrypted || (localPeer && loopbackTarget)
+}
 
 /**
  * A request from a listed proxy that carries no `X-Forwarded-For` is resolved by its socket — local, for a

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { resolveClientAddress, parseTrustedProxies, proxiedWithoutForwardedFor } from '../lib/clientAddress'
+import { resolveClientAddress, parseTrustedProxies, proxiedWithoutForwardedFor, protectedInspectionTransport } from '../lib/clientAddress'
 
 // ⑤ trusted-proxy — same-host 리버스 프록시 뒤에서 loopback 무인증 우회 차단
 describe('resolveClientAddress', () => {
@@ -143,5 +143,38 @@ describe('proxiedWithoutForwardedFor', () => {
   it('says nothing about an address that is not a listed proxy', () => {
     expect(proxiedWithoutForwardedFor('192.168.0.9', { 'x-real-ip': '203.0.113.5' }, proxies)).toBeNull()
     expect(proxiedWithoutForwardedFor('127.0.0.1', { 'x-real-ip': '203.0.113.5' }, [])).toBeNull()
+  })
+})
+
+describe('inspection transport', () => {
+  const peer = '::ffff:127.0.0.1'
+  const local = { host: 'localhost:4000' }
+  const edge = { host: 'qa.example.test', 'x-forwarded-for': '192.0.2.4', 'x-forwarded-proto': 'https' }
+  it('allows direct WSS and a direct loopback WS on the normal listener', () => {
+    expect(protectedInspectionTransport('192.0.2.2', true, { host: 'relay.example.test' }, false, [])).toBe(true)
+    expect(protectedInspectionTransport(peer, false, local, false, [])).toBe(true)
+    expect(protectedInspectionTransport('::1', false, { host: '[::1]:4000' }, false, [])).toBe(true)
+    expect(protectedInspectionTransport(peer, false, local, true, [])).toBe(false)
+    expect(protectedInspectionTransport(peer, false, { host: 'relay.example.test' }, false, [])).toBe(false)
+    expect(protectedInspectionTransport('192.0.2.2', false, { ...local, origin: 'https://localhost' }, false, [])).toBe(false)
+  })
+  it('requires evidence of TLS at a single trusted proxy and protects the hop from it', () => {
+    const trusted = ['127.0.0.1', '192.0.2.2']
+    expect(protectedInspectionTransport(peer, false, edge, false, trusted)).toBe(true)
+    expect(protectedInspectionTransport(peer, false, edge, true, trusted)).toBe(false)
+    expect(protectedInspectionTransport(peer, true, edge, true, trusted)).toBe(true)
+    expect(protectedInspectionTransport('192.0.2.2', true, edge, false, trusted)).toBe(true)
+    expect(protectedInspectionTransport('192.0.2.2', false, edge, false, trusted)).toBe(false)
+    expect(protectedInspectionTransport(peer, false, edge, false, [])).toBe(false)
+    expect(protectedInspectionTransport(peer, false, local, false, trusted)).toBe(false)
+    expect(protectedInspectionTransport('192.0.2.2', true, {}, false, trusted)).toBe(false)
+    for (const proof of [
+      { 'x-forwarded-proto': 'https' },
+      { ...edge, 'x-forwarded-proto': 'http' },
+      { ...edge, 'x-forwarded-proto': 'https, http' },
+      { ...edge, 'x-forwarded-for': '192.0.2.4, 192.0.2.3' },
+    ]) {
+      expect(protectedInspectionTransport(peer, true, proof, false, trusted)).toBe(false)
+    }
   })
 })

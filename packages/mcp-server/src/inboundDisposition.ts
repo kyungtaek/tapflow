@@ -99,6 +99,10 @@ export const INBOUND_DISPOSITION = {
     ignored: 'Same as `clipboard:data` — this package sends no `clipboard:write`, so a confirmation here answers '
       + 'nothing it asked for.',
   },
+  'network:started': { ignored: 'Only the manual QA viewer subscribes to HTTP inspection.' },
+  'network:stopped': { ignored: 'Only the manual QA viewer subscribes to HTTP inspection.' },
+  'network:inspection-error': { ignored: 'Only the manual QA viewer subscribes to HTTP inspection.' },
+  'network:entry': { ignored: 'Only the manual QA viewer subscribes to HTTP inspection.' },
   'network:state': {
     ignored: 'No network tool here. Taking a device off the network is a manual-testing control a person '
       + 'arms while watching the screen; an agent driving a flow has no use for a device it cannot reach.',

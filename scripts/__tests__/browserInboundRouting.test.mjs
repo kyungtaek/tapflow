@@ -211,12 +211,12 @@ describe('browser-inbound routing matches the protocol union', () => {
   // empty set. L2 shipped exactly that mistake in the other direction — a lazy regex truncated a
   // nested literal to 6 of 11 fields and the by-name assertion passed anyway.
   it('the parser reached every forward site', () => {
-    // 32 with `app:log:run`, which shares the app-log block.
-    expect(forwarded.size).toBe(32)
+    // Only inspection entries are forwarded; the relay translates readiness and failures into holder replies.
+    expect(forwarded.size).toBe(33)
     const sends = (relaySrc.match(/browserSocket\.send\(JSON\.stringify\(raw\)\)/g) ?? []).length
     // 7 single-label blocks + the 15-label block + owner-gated and app-log blocks, the app-log block's two: a launch's
-    // stream and a watch's.
-    expect(sends).toBe(11)
+    // stream and a watch's. Inspection adds the twelfth send site.
+    expect(sends).toBe(12)
   })
 
   it('forwards an agent\'s boot error as it arrived, less only the relay-owned reason', () => {
@@ -306,6 +306,7 @@ describe('browser-inbound routing matches the protocol union', () => {
   // `device:boot`'s do not, and closing that is a separate job.
   const SIGNATURES = {
     AgentToBrowser: {
+      'network:entry': 'entry sessionId watchId',
       'device:booting': 'sessionId',
       'device:shutdown-done': 'payload requestId? sessionId',
       'app:launch-done': 'applied? requestId sessionId',
@@ -354,6 +355,8 @@ describe('browser-inbound routing matches the protocol union', () => {
       'app:install-done': 'requestId sessionId',
     },
     BrowserToRelay: {
+      'network:subscribe': 'requestId? sessionId',
+      'network:unsubscribe': 'sessionId',
       'agents:list': '',
       // `clientKind` optional: an older client joins as before and is simply not watchable. `stream` optional too:
       // only `false` changes anything (no frames to this holder), and an older relay strips it.
@@ -392,6 +395,8 @@ describe('browser-inbound routing matches the protocol union', () => {
       'session:activity': 'label sessionId',
     },
     RelayToAgent: {
+      'network:watch': 'bundleId deviceId sessionId watchId',
+      'network:unwatch': 'sessionId watchId',
       // #1085: what the relay accepts beyond every relay's messages; absent from an older one.
       'agent:registered': 'features? registeredSessions',
       'agent:devices-applied': 'added removed',
@@ -421,6 +426,9 @@ describe('browser-inbound routing matches the protocol union', () => {
       'app:logs:unwatch': 'sessionId watchId',
     },
     RelayToBrowser: {
+      'network:inspection-error': 'message requestId? sessionId watchId?',
+      'network:started': 'requestId? sessionId watchId',
+      'network:stopped': 'sessionId watchId',
       'agents:listed': 'features? sessions',
       // L2: a person's boot held behind another on the same Mac. Strictly correlated — no unsolicited producer.
       'device:boot-waiting': 'reason? requestId sessionId until',

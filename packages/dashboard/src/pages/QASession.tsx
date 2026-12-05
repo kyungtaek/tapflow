@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { useQueryClient } from '@tanstack/react-query';
-import { queryKeys } from '@/lib/queries';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { getSettings, queryKeys } from '@/lib/queries';
 import { toast } from 'sonner';
 import type { SessionTerminatedReason } from '@tapflowio/protocol';
 import { useSearchParams, useNavigate } from 'react-router-dom';
@@ -119,6 +119,7 @@ function QASessionPage() {
     resumed, send,
   } = useAgentSession(os, (listed) => onListedRef.current(listed));
 
+  const settings = useQuery({ queryKey: queryKeys.settings, queryFn: getSettings, enabled: Boolean(activeSessionId) && os === 'ios' });
   const selectedSession = agentGroups.find((s) => s.agentName === selectedAgent);
   const me = useAuth().user;
   const isAdmin = me?.role === 'Admin';
@@ -326,7 +327,7 @@ function QASessionPage() {
     <div className="flex h-full min-h-0 gap-6 p-6">
       <div className="flex flex-col gap-3 flex-1 min-w-0 min-h-0">
         {/* -ml-1 pl-1: 좌측 ring 클리핑 방지 / -mr-4 pr-4: 스크롤바 마진 영역으로 분리 */}
-        <div ref={listRef} className="flex-1 min-h-0 overflow-auto -ml-1 pl-1 -mr-4 pr-4">
+        <div ref={listRef} className="[container-type:inline-size] flex-1 min-h-0 overflow-auto -ml-1 pl-1 -mr-4 pr-4">
           {!activeSessionId && (waitStep || interrupted.length > 0) && (
             <div data-resume-notices className="flex flex-col gap-2 pb-5">
               {waitStep && (
@@ -347,12 +348,13 @@ function QASessionPage() {
             </div>
           )}
           {activeSessionId ? (
-            <div className="min-h-full flex items-center justify-center py-6 px-8 min-w-max">
+            <div className="min-h-full flex flex-col items-center justify-center py-6 px-8 min-w-max">
               <DeviceViewer
                 // Keyed, so a different session is a different mount: the viewer's per-mount records (the reset already
                 // sent, the installs kept) belong to one session.
                 key={activeSessionId}
                 sessionId={activeSessionId}
+                networkInspectionEnabled={settings.data?.network_inspection_enabled === true}
                 deviceId={deviceId}
                 formFactor={selectedDevice?.formFactor ?? activeFormFactor}
                 platform={os}
