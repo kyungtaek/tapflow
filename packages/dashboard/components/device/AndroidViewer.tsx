@@ -44,7 +44,6 @@ interface AndroidViewerProps {
   joined: boolean;
   appLogFeed?: AppLogFeed;
   appLogsSupported?: boolean;
-  networkInspector?: React.ReactNode;
   deviceReady: boolean;
   installing: boolean;
   installed: boolean;
@@ -96,7 +95,7 @@ interface AndroidViewerProps {
 
 export function AndroidViewer({
   sessionId, buildId, send, openUrl, launchApp, connected, joined,
-  appLogFeed, appLogsSupported, networkInspector,
+  appLogFeed, appLogsSupported,
   deviceReady, installing, installed, installError, bootError, bootWaiting, servicesOff,
   launching, androidButtons,
   binaryFrameHandlerRef, clipboardHandlerRef, clipboardSupported, networkHandlerRef, networkSupported, onRecordingUploaded,
@@ -617,7 +616,6 @@ export function AndroidViewer({
 
         <SimulatorInfoCard
           joined={joined} fps={fps}
-          networkInspector={networkInspector}
           appLogFeed={appLogFeed}
           appLogsSupported={appLogsSupported}
           connected={connected}

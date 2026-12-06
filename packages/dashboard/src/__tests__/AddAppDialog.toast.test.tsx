@@ -20,7 +20,9 @@ describe('AddAppDialog — toast feedback', () => {
     vi.spyOn(queries, 'createApp').mockResolvedValue({ id: 1 })
     render(<AddAppDialog onSuccess={vi.fn()} canWrite />)
     await openAndFill()
+    await userEvent.type(screen.getByLabelText('Network HAR file'), 'Documents/test.har')
     await userEvent.click(screen.getByRole('button', { name: /create app/i }))
+    expect(queries.createApp).toHaveBeenCalledWith(expect.objectContaining({ ios_har_path: 'Documents/test.har' }))
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('App created'))
   })
 

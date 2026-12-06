@@ -4,7 +4,7 @@ import type { BootRefusalReason, BrowserToRelay, FormFactor } from '@tapflowio/p
 import { newRequestId } from '@/lib/requestId';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useClientRecording } from '@/hooks/useClientRecording';
-import { Home, Keyboard, Loader2, Play } from 'lucide-react';
+import { Home, Keyboard, Loader2, Play, Vibrate } from 'lucide-react';
 import { useFps } from '@/hooks/useFps';
 import { SimulatorToolbar } from './shared/SimulatorToolbar';
 import { useNetworkControl } from '@/hooks/useNetworkControl';
@@ -151,6 +151,7 @@ export function IOSViewer({
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (flashTimer.current) clearTimeout(flashTimer.current) }, [])
   const touchStartPos = useRef<{ x: number; y: number } | null>(null);
+  const screenPointer = useRef<number | null>(null);
   const isPinchMode = useRef(false);
   const isOptionHeld = useRef(false);
   const lastMoveSentAt = useRef(0);
@@ -447,17 +448,19 @@ export function IOSViewer({
 
   // ── Pointer interaction ───────────────────────────────────────────────────
   const handlePointerDown = useCallback((e: React.PointerEvent) => {
-    if (performance.now() < spinUntil.current) return
+    if (performance.now() < spinUntil.current || e.button !== 0 || screenPointer.current !== null) return
     setKeyboardActive(true)
     if (isOptionHeld.current) {
       const fingers = toPinchFingers(e); if (!fingers) return
+      screenPointer.current = e.pointerId
       isPinchMode.current = true
-      ;(e.target as Element).setPointerCapture(e.pointerId)
+      e.currentTarget.setPointerCapture(e.pointerId)
       pointerMarks.press(fingers.f1, true); send({ type: 'input:pinch:start', sessionId, payload: fingers }); return
     }
     const pos = toNormScreen(e); if (!pos) return
+    screenPointer.current = e.pointerId
     touchStartPos.current = pos
-    ;(e.target as Element).setPointerCapture(e.pointerId)
+    e.currentTarget.setPointerCapture(e.pointerId)
     pointerMarks.press(pos, false)
     send({ type: 'input:touch:start', sessionId, payload: pos })
   }, [toNormScreen, toPinchFingers, send, sessionId, pointerMarks])
@@ -491,6 +494,7 @@ export function IOSViewer({
       pointerMarks.hover(toNormScreen(e))
       return
     }
+    if (screenPointer.current !== e.pointerId) return
     if (isPinchMode.current) {
       const fingers = toPinchFingers(e); if (!fingers) return
       // Drawn on every move; only what is sent is throttled.
@@ -511,33 +515,24 @@ export function IOSViewer({
     send({ type: 'input:touch:move', sessionId, payload: pos })
   }, [toNormScreen, toPinchFingers, send, sessionId, pointerMarks])
 
-  const handlePointerUp = useCallback((e: React.PointerEvent) => {
+  const finishPointer = useCallback((e: React.PointerEvent) => {
     if (refusedButtonPointers.current.delete(e.pointerId)) return
-    if (isPinchMode.current) {
-      isPinchMode.current = false; pointerMarks.lift(); send({ type: 'input:pinch:end', sessionId, requestId: newRequestId() }); return
-    }
-    touchStartPos.current = null
     if (pressedButton.current?.pointerId === e.pointerId) {
       send({ type: 'input:button', sessionId, requestId: newRequestId(), payload: { name: pressedButton.current.name, phase: 'up' } })
       pressedButton.current = null
-      flashTimer.current = setTimeout(() => { flashTimer.current = null; setFlashedButton(null) }, 100); return
+      if (e.type === 'pointercancel') setFlashedButton(null)
+      else flashTimer.current = setTimeout(() => { flashTimer.current = null; setFlashedButton(null) }, 100)
+      return
     }
-    pointerMarks.lift()
-    send({ type: 'input:touch:end', sessionId, requestId: newRequestId() })
-  }, [send, sessionId, pointerMarks])
-
-  const handlePointerCancel = useCallback((e: React.PointerEvent) => {
-    if (refusedButtonPointers.current.delete(e.pointerId)) return
-    if (isPinchMode.current) {
-      isPinchMode.current = false; pointerMarks.lift(); send({ type: 'input:pinch:end', sessionId, requestId: newRequestId() }); return
-    }
+    if (screenPointer.current !== e.pointerId) return
+    screenPointer.current = null
     touchStartPos.current = null
-    if (pressedButton.current?.pointerId === e.pointerId) {
-      // Release the held button, else the HID button stays down on the device.
-      send({ type: 'input:button', sessionId, requestId: newRequestId(), payload: { name: pressedButton.current.name, phase: 'up' } })
-      pressedButton.current = null; setFlashedButton(null); return
-    }
     pointerMarks.lift()
+    if (isPinchMode.current) {
+      isPinchMode.current = false
+      send({ type: 'input:pinch:end', sessionId, requestId: newRequestId() })
+      return
+    }
     send({ type: 'input:touch:end', sessionId, requestId: newRequestId() })
   }, [send, sessionId, pointerMarks])
 
@@ -571,6 +566,15 @@ export function IOSViewer({
 
   const deviceSlot = (
     <>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Shake device"
+            onClick={() => send({ type: 'input:button', sessionId, requestId: newRequestId(), payload: { name: 'shake' } })}>
+            <Vibrate className="h-4 w-4" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="left">Shake device</TooltipContent>
+      </Tooltip>
       {/* **A live region, because a name change on a focused button is not re-announced.** Clicking
           this leaves focus on it, and NVDA, JAWS and VoiceOver do not reliably re-read the accessible
           name of the element already focused — so the branched name below tells a screen-reader user
@@ -682,8 +686,8 @@ export function IOSViewer({
           containerHandlers={{
             onPointerDown: handlePointerDown,
             onPointerMove: handlePointerMove,
-            onPointerUp: handlePointerUp,
-            onPointerCancel: handlePointerCancel,
+            onPointerUp: finishPointer,
+            onPointerCancel: finishPointer,
             onPointerLeave: handlePointerLeave,
           }}
           buttons={{ hovered: hoveredButton, flashed: flashedButton, onHoverChange: setHoveredButton, onPress: pressFrameButton }}

@@ -955,8 +955,8 @@ export function DeviceViewer({ sessionId, deviceId, networkInspectionEnabled = f
     );
   }
 
-  const networkInspector = networkInspectionEnabled && joined && connected && !agentAway && deviceReady && installed
-    && agentCapabilities.includes('network-inspection') ? (
+  const networkInspector = platform === 'ios' && networkInspectionEnabled && joined && connected && !agentAway && deviceReady && installed
+    && agentCapabilities.includes('ios-har-inspection') ? (
       <NetworkInspector key={sessionId + ':' + buildId} sessionId={sessionId} send={relaySend} listen={listenForInspection} />
     ) : undefined;
 
@@ -965,7 +965,7 @@ export function DeviceViewer({ sessionId, deviceId, networkInspectionEnabled = f
   return (
     <>
       {iosChrome && <IOSViewer {...commonProps} networkInspector={networkInspector} chrome={iosChrome} formFactor={formFactor} postures={postures} perfHookRef={devPerfHookRef} onStreamSize={onStreamSize} />}
-      {androidChrome && <AndroidViewer {...commonProps} networkInspector={networkInspector} androidButtons={androidChrome.buttons} screenWidth={androidChrome.screenWidth} screenHeight={androidChrome.screenHeight} cornerRadius={androidChrome.cornerRadius} postures={postures} streamRotation={androidChrome.streamRotation} bodyRotation={androidChrome.bodyRotation} perfHookRef={devPerfHookRef} />}
+      {androidChrome && <AndroidViewer {...commonProps} androidButtons={androidChrome.buttons} screenWidth={androidChrome.screenWidth} screenHeight={androidChrome.screenHeight} cornerRadius={androidChrome.cornerRadius} postures={postures} streamRotation={androidChrome.streamRotation} bodyRotation={androidChrome.bodyRotation} perfHookRef={devPerfHookRef} />}
       {captureTap && (
         <Suspense fallback={null}>
           <FlowCaptureDialog tap={captureTap} returnFocusRef={captureButtonRef} onClose={() => setCaptureTap(null)} />

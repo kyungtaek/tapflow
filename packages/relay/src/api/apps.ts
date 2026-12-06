@@ -1,4 +1,5 @@
 import http from 'http'
+import { isInspectionLogPath } from '@tapflowio/protocol/validate'
 import { getDb } from '../db.js'
 import { requireRole, requireViewAuth } from '../middleware/auth.js'
 import { json, readJson } from '../router.js'
@@ -8,6 +9,8 @@ import { attachIfFree, holdsUnknown, idOn, ownerOf, platformsOf, recomputePlatfo
 // Viewer is the one read-only role; QA manages apps like Developer does.
 const APP_MANAGERS = ['Admin', 'Developer', 'QA']
 
+const invalidHarPath = 'Network HAR file must be a relative .har path inside the iOS app data container.'
+
 export function handleListApps(req: http.IncomingMessage, res: http.ServerResponse): void {
   const auth = requireViewAuth(req, res)
   if (!auth) return
@@ -15,6 +18,7 @@ export function handleListApps(req: http.IncomingMessage, res: http.ServerRespon
   const rows = getDb().prepare(`
     SELECT
       a.id, a.name, a.platform, a.created_at,
+      (SELECT ios_har_path FROM app_bundle_ids WHERE app_id = a.id AND platform = 'ios') AS ios_har_path,
       (SELECT bundle_id FROM app_bundle_ids WHERE app_id = a.id AND platform = 'ios')     AS ios_bundle_id,
       (SELECT bundle_id FROM app_bundle_ids WHERE app_id = a.id AND platform = 'android') AS android_bundle_id,
       (SELECT group_concat(DISTINCT platform) FROM builds WHERE app_id = a.id)            AS build_platforms,
@@ -46,7 +50,7 @@ export async function handleCreateApp(
 ): Promise<void> {
   if (!requireRole(req, res, APP_MANAGERS)) return
 
-  const body = await readJson<{ name?: string; bundle_id_key?: string; platform?: string }>(req)
+  const body = await readJson<{ name?: string; bundle_id_key?: string; platform?: string; ios_har_path?: unknown }>(req)
   if (!body.name?.trim()) return json(res, 400, { error: 'name is required' })
   if (!body.bundle_id_key?.trim()) return json(res, 400, { error: 'bundle_id_key is required' })
   const platform = body.platform?.trim()
@@ -56,6 +60,8 @@ export async function handleCreateApp(
   if (platform !== 'ios' && platform !== 'android' && platform !== 'both') {
     return json(res, 400, { error: 'platform must be ios, android or both' })
   }
+  const harPath = body.ios_har_path ?? null
+  if (harPath !== null && (!isInspectionLogPath(harPath) || platform === 'android')) return json(res, 400, { error: invalidHarPath })
   const bundleId = body.bundle_id_key.trim()
   if (bundleId === UNKNOWN_BUNDLE_ID) return json(res, 400, { error: 'That bundle ID is reserved' })
 
@@ -70,6 +76,7 @@ export async function handleCreateApp(
   const id = db.transaction(() => {
     const appId = db.prepare('INSERT INTO apps (name, platform) VALUES (?, ?)').run(name, platform).lastInsertRowid as number
     for (const p of covers) attachIfFree(db, appId, p, bundleId)
+    if (harPath !== null) db.prepare("UPDATE app_bundle_ids SET ios_har_path = ? WHERE app_id = ? AND platform = 'ios'").run(harPath, appId)
     return appId
   })()
   json(res, 201, { id, ok: true })
@@ -80,6 +87,7 @@ export function handleDeleteApp(
   res: http.ServerResponse,
   params: Record<string, string>,
   dirs: BuildFileDirs,
+  onChange?: () => void,
 ): void {
   if (!requireRole(req, res, APP_MANAGERS)) return
 
@@ -89,24 +97,32 @@ export function handleDeleteApp(
   deleteBuildsWithDependents(buildIds, dirs, () => {
     db.prepare('DELETE FROM apps WHERE id = ?').run(params.id)
   })
+  onChange?.()
   json(res, 200, { ok: true })
 }
 
 export async function handleUpdateApp(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  params: Record<string, string>
+  params: Record<string, string>,
+  onChange?: () => void,
 ): Promise<void> {
   if (!requireRole(req, res, APP_MANAGERS)) return
 
-  const body = await readJson<{ name?: string }>(req)
-  if (!body.name?.trim()) return json(res, 400, { error: 'name is required' })
+  const body = await readJson<{ name?: unknown; ios_har_path?: unknown }>(req)
+  const name = typeof body.name === 'string' ? body.name.trim() : ''
+  const harPath = body.ios_har_path
+  if (!name && (body.name !== undefined || harPath === undefined)) return json(res, 400, { error: 'name is required' })
+  if (harPath !== undefined && harPath !== null && !isInspectionLogPath(harPath)) return json(res, 400, { error: invalidHarPath })
 
-  const result = getDb()
-    .prepare('UPDATE apps SET name = ? WHERE id = ?')
-    .run(body.name.trim(), params.id)
-
-  if (result.changes === 0) return json(res, 404, { error: 'App not found' })
+  const db = getDb()
+  if (!db.prepare('SELECT 1 FROM apps WHERE id = ?').get(params.id)) return json(res, 404, { error: 'App not found' })
+  if (harPath !== undefined && !idOn(db, Number(params.id), 'ios')) return json(res, 400, { error: 'This app has no iOS bundle ID.' })
+  db.transaction(() => {
+    if (name) db.prepare('UPDATE apps SET name = ? WHERE id = ?').run(name, params.id)
+    if (harPath !== undefined) db.prepare("UPDATE app_bundle_ids SET ios_har_path = ? WHERE app_id = ? AND platform = 'ios'").run(harPath, params.id)
+  })()
+  onChange?.()
   json(res, 200, { ok: true })
 }
 
@@ -149,6 +165,7 @@ export async function handleMergeApp(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   params: Record<string, string>,
+  onChange?: () => void,
 ): Promise<void> {
   if (!requireRole(req, res, APP_MANAGERS)) return
 
@@ -183,6 +200,7 @@ export async function handleMergeApp(
     recomputePlatform(db, source)
     return false
   })()
+  onChange?.()
   json(res, 200, { ok: true, appId: target, ...(removed ? { removedAppId: source } : {}) })
 }
 
@@ -196,6 +214,7 @@ export async function handleSplitApp(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   params: Record<string, string>,
+  onChange?: () => void,
 ): Promise<void> {
   if (!requireRole(req, res, APP_MANAGERS)) return
 
@@ -219,5 +238,6 @@ export async function handleSplitApp(
     recomputePlatform(db, source)
     return created
   })()
+  onChange?.()
   json(res, 200, { ok: true, appId })
 }

@@ -395,7 +395,7 @@ describe('browser-inbound routing matches the protocol union', () => {
       'session:activity': 'label sessionId',
     },
     RelayToAgent: {
-      'network:watch': 'bundleId deviceId sessionId watchId',
+      'network:watch': 'bundleId deviceId logPath sessionId watchId',
       'network:unwatch': 'sessionId watchId',
       // #1085: what the relay accepts beyond every relay's messages; absent from an older one.
       'agent:registered': 'features? registeredSessions',

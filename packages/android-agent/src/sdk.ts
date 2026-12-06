@@ -17,7 +17,7 @@ export function androidSdkCandidates(): string[] {
 
 // `which` semantics: a directory or a non-executable file of the right name is passed over, so
 // `$ANDROID_HOME` on PATH next to a half-installed `emulator/` folder does not resolve to the folder.
-export function isExecutableFile(candidate: string): boolean {
+function isExecutableFile(candidate: string): boolean {
   try {
     if (!statSync(candidate).isFile()) return false
     accessSync(candidate, constants.X_OK)

@@ -42,6 +42,12 @@ function mockRunner(outputs: Record<string, string> = {}): SimctlRunner {
 }
 
 describe('SimctlWrapper', () => {
+  it('posts the UIKit shake notification in the target simulator', async () => {
+    const runner = mockRunner()
+    await new SimctlWrapper(runner).shake('device-2')
+    expect(runner.execWithOpts).toHaveBeenCalledWith({ timeoutMs: expect.any(Number) }, 'notify_post', 'device-2', 'com.apple.UIKit.SimulatorShake')
+  })
+
   // A multi-panel device (iPhone Duo) is told apart by its type's capabilities.plist, read once per connect
   // and only for the types present. Mutations: count every display (TVOut and CarPlay then make every
   // phone "multi-panel"); read every type; let one unreadable plist fail the whole lookup.

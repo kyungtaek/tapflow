@@ -39,6 +39,8 @@ describe('app menu', () => {
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     await pick(user, 'Coffee', 'Edit')
 
+    const har = await screen.findByLabelText('Network HAR file')
+    await user.type(har, 'Documents/log.har')
     const field = await screen.findByLabelText('App name')
     expect(field).toHaveValue('Coffee')
     await user.clear(field)
@@ -47,7 +49,7 @@ describe('app menu', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     const [url, init] = fetchMock.mock.calls[0]!
     expect(url).toBe('/api/v1/apps/1')
-    expect(JSON.parse(String((init as RequestInit).body))).toEqual({ name: 'Espresso' })
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({ name: 'Espresso', ios_har_path: 'Documents/log.har' })
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Actions for Coffee' })))
   })
 

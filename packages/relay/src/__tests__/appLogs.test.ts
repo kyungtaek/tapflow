@@ -44,8 +44,8 @@ describe('app log routing', () => {
     db.prepare(`INSERT INTO apps (name, platform) VALUES ('Demo', 'ios')`).run()
     const app = db.prepare('SELECT id FROM apps ORDER BY id DESC LIMIT 1').get() as { id: number }
     const result = db.prepare(`
-      INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path)
-      VALUES (?, '1.0.0', '1', ?, ?)
+      INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path, platform)
+      VALUES (?, '1.0.0', '1', ?, ?, 'ios')
     `).run(app.id, bundleId, buildFile)
     return Number(result.lastInsertRowid)
   }
@@ -123,8 +123,7 @@ describe('app log routing', () => {
       return browser
     }
     /** Installs a build through the relay and answers it from the agent, as a dashboard does after a boot. */
-    const install = async (agent: WebSocket, browser: WebSocket, sessionId: string) => {
-      const buildId = insertBuild()
+    const install = async (agent: WebSocket, browser: WebSocket, sessionId: string, buildId = insertBuild()) => {
       const forwarded = waitForType(agent, 'app:install')
       browser.send(JSON.stringify({ type: 'app:install', requestId: 'install-1', sessionId, buildId }))
       await forwarded
@@ -155,11 +154,19 @@ describe('app log routing', () => {
       const ready = (agent: WebSocket, sessionId: string, watchId: string) =>
         agent.send(JSON.stringify({ type: 'network:watch-ready', sessionId, watchId }))
       const entry = { id: 'one', startedAt: '2026-12-05T00:00:00Z', method: 'GET', url: 'https://example.org/', requestHeaders: {}, responseHeaders: {} }
-      const fixture = async (holderHeaders: Record<string, string>, agentHeaders: Record<string, string> = {}, platform: 'ios' | 'android' = 'ios') => {
-        const { agent, sessionId } = await register(['network-inspection'], agentHeaders, 'watcher', platform)
+      const configuredBuild = (logPath: string | null = 'Library/Caches/tapflow/network.har') => {
+        const bundleId = 'com.example.har.' + randomUUID()
+        const buildId = insertBuild(bundleId)
+        const { app_id: appId } = getDb().prepare('SELECT app_id FROM builds WHERE id = ?').get(buildId) as { app_id: number }
+        getDb().prepare("INSERT INTO app_bundle_ids(app_id, bundle_id, platform, ios_har_path) VALUES (?, ?, 'ios', ?)").run(appId, bundleId, logPath)
+        return { bundleId, buildId, appId }
+      }
+      const fixture = async (holderHeaders: Record<string, string>, agentHeaders: Record<string, string> = {}, platform: 'ios' | 'android' = 'ios', capability = 'ios-har-inspection') => {
+        const { agent, sessionId } = await register([capability], agentHeaders, 'watcher', platform)
         const browser = await join(sessionId, 'dashboard', holderHeaders)
-        await install(agent, browser, sessionId)
-        return { agent, browser, sessionId }
+        const build = configuredBuild()
+        await install(agent, browser, sessionId, build.buildId)
+        return { agent, browser, sessionId, ...build }
       }
 
       it('requires a signed-in manual holder and a protected connection for both hops', async () => {
@@ -182,7 +189,7 @@ describe('app log routing', () => {
 
       it('refuses a view PAT even when its client claims to be a dashboard', async () => {
         await settings('true')
-        const { agent, sessionId } = await register(['network-inspection'])
+        const { agent, sessionId } = await register(['ios-har-inspection'])
         const raw = `tflw_pat_${randomUUID()}`
         getDb().prepare("INSERT INTO personal_access_tokens (user_id, name, token_hash, scope) SELECT id, ?, ?, 'view' FROM users WHERE email = ?")
           .run('test inspection', hashPat(raw), 'inspector@example.test')
@@ -215,8 +222,108 @@ describe('app log routing', () => {
         browser.close()
       })
 
+      it.each([['android', 'ios-har-inspection'], ['ios', 'network-inspection']] as const)('refuses %s agents advertising %s', async (platform, capability) => {
+        await settings('true')
+        const { agent, browser, sessionId } = await fixture({ cookie }, {}, platform, capability)
+        subscribe(browser, sessionId)
+        expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ message: expect.stringMatching(/iOS HAR/i) })
+        agent.close()
+        browser.close()
+      })
+
+      it('reselects the installed app after another app was launched and then a cached install was requested', async () => {
+        await settings('true')
+        const { browser, agent, sessionId, buildId, bundleId } = await fixture({ cookie })
+        const other = configuredBuild('Documents/other.har')
+        browser.send(JSON.stringify({ type: 'app:launch', sessionId, buildId: other.buildId, requestId: 'other' }))
+        await waitForType(agent, 'app:launch')
+        agent.send(JSON.stringify({ type: 'app:launch-done', sessionId, requestId: 'other' }))
+        await waitForType(browser, 'app:launch-done')
+        subscribe(browser, sessionId)
+        const previous = await waitForType<NetworkWatch>(agent, 'network:watch')
+        expect(previous.bundleId).toBe(other.bundleId)
+        browser.send(JSON.stringify({ type: 'app:install', sessionId, buildId, keepIfInstalled: true, requestId: 'warm' }))
+        expect(await waitForType(agent, 'network:unwatch')).toMatchObject({ watchId: previous.watchId })
+        await waitForType(browser, 'app:install-done')
+        subscribe(browser, sessionId)
+        expect(await waitForType(agent, 'network:watch')).toMatchObject({ bundleId, logPath: 'Library/Caches/tapflow/network.har' })
+        agent.close()
+        browser.close()
+      })
+
+      it('takes only the configured file of the confirmed launch and revokes it when its app changes', async () => {
+        await settings('true')
+        const { browser, sessionId, agent, bundleId: installed } = await fixture({ cookie })
+        // A browser can send extra JSON, but only its session selects a file.
+        browser.send(JSON.stringify({ type: 'network:subscribe', sessionId, requestId: 'one', logPath: 'wrong.har', bundleId: 'com.wrong' }))
+        const first = await waitForType<NetworkWatch>(agent, 'network:watch')
+        expect(first).toMatchObject({ bundleId: installed, logPath: 'Library/Caches/tapflow/network.har' })
+        const launch = configuredBuild('Documents/other.har')
+        browser.send(JSON.stringify({ type: 'app:launch', sessionId, buildId: launch.buildId, requestId: 'launch' }))
+        expect(await waitForType(agent, 'network:unwatch')).toMatchObject({ watchId: first.watchId })
+        await waitForType(agent, 'app:launch')
+        await waitForType(browser, 'network:inspection-error')
+        agent.send(JSON.stringify({ type: 'app:launch-done', sessionId, requestId: 'launch' }))
+        await waitForType(browser, 'app:launch-done')
+        subscribe(browser, sessionId)
+        const next = await waitForType<NetworkWatch>(agent, 'network:watch')
+        expect(next).toMatchObject({ bundleId: launch.bundleId, logPath: 'Documents/other.har' })
+        const update = await fetch(`http://localhost:${port}/api/v1/apps/${launch.appId}`, {
+          method: 'PATCH', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ ios_har_path: null }),
+        })
+        expect(update.status).toBe(200)
+        expect(await waitForType(agent, 'network:unwatch')).toMatchObject({ watchId: next.watchId })
+        await waitForType(browser, 'network:inspection-error')
+        subscribe(browser, sessionId)
+        expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ message: expect.stringMatching(/configure|set the/i) })
+        agent.close()
+        browser.close()
+      })
+
+      it('stops watches on an iOS ownership change and keeps the file with the moved bundle', async () => {
+        await settings('true')
+        const { browser, sessionId, agent, appId, bundleId } = await fixture({ cookie })
+        const headers = { cookie, 'content-type': 'application/json' }
+        const apps = `http://localhost:${port}/api/v1/apps`
+        const add = await fetch(apps, { method: 'POST', headers, body: JSON.stringify({
+          name: 'Android side', platform: 'android', bundle_id_key: 'com.android.' + randomUUID(),
+        }) })
+        expect(add.status).toBe(201)
+        const { id: target } = await add.json() as { id: number }
+        for (const [operation, body] of [['merge', { fromAppId: appId, platform: 'ios' }], ['split', { platform: 'ios', name: 'Separate' }]] as const) {
+          subscribe(browser, sessionId)
+          const watch = await waitForType<NetworkWatch>(agent, 'network:watch')
+          expect(watch).toMatchObject({ logPath: 'Library/Caches/tapflow/network.har', bundleId })
+          ready(agent, sessionId, watch.watchId)
+          await waitForType(browser, 'network:started')
+          const result = await fetch(`${apps}/${target}/${operation}`, { method: 'POST', headers, body: JSON.stringify(body) })
+          expect(result.status).toBe(200)
+          expect(await waitForType(agent, 'network:unwatch')).toMatchObject({ watchId: watch.watchId })
+          expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ watchId: watch.watchId, message: expect.stringMatching(/configuration changed/i) })
+        }
+        subscribe(browser, sessionId)
+        expect(await waitForType(agent, 'network:watch')).toMatchObject({ logPath: 'Library/Caches/tapflow/network.har', bundleId })
+        agent.close()
+        browser.close()
+      })
+
+      it('refuses the file of another app or an Android build even when the bundle text matches', async () => {
+        await settings('true')
+        const { browser, sessionId, agent, buildId } = await fixture({ cookie })
+        const other = configuredBuild('Documents/other.har')
+        const db = getDb()
+        db.prepare('UPDATE builds SET app_id = ? WHERE id = ?').run(other.appId, buildId)
+        subscribe(browser, sessionId)
+        expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ message: expect.stringMatching(/set the/i) })
+        db.prepare("UPDATE builds SET bundle_id = ?, platform = 'android' WHERE id = ?").run(other.bundleId, buildId)
+        subscribe(browser, sessionId)
+        expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ message: expect.stringMatching(/set the/i) })
+        agent.close()
+        browser.close()
+      })
+
       it('waits for the current watch acknowledgement and stops on overflow or revocation', async () => {
-        const { agent, sessionId, browser } = await fixture({ cookie })
+        const { agent, sessionId, browser, bundleId: expectedBundle } = await fixture({ cookie })
         subscribe(browser, sessionId)
         expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ message: expect.stringMatching(/disabled/i) })
         expect(await settings('invalid')).toBe(400)
@@ -227,7 +334,7 @@ describe('app log routing', () => {
         outsider.close()
         subscribe(browser, sessionId)
         const { watchId, bundleId } = await waitForType<NetworkWatch>(agent, 'network:watch')
-        expect(bundleId).toBe('com.example.logs')
+        expect(bundleId).toBe(expectedBundle)
         ready(agent, sessionId, 'stale')
         agent.send(JSON.stringify({ type: 'network:entry', sessionId, watchId, entry }))
         await barrier(agent)
@@ -239,7 +346,11 @@ describe('app log routing', () => {
         agent.send(JSON.stringify({ type: 'network:entry', sessionId, watchId, entry }))
         expect(await waitForType(browser, 'network:entry')).toMatchObject({ watchId, entry })
         const held = (server as unknown as { sessions: { get(id: string): { browserSocket: WebSocket } } }).sessions.get(sessionId).browserSocket
-        Object.defineProperty(held, 'bufferedAmount', { get: () => 1 << 30 })
+        let queued = 3 * 1024 * 1024
+        Object.defineProperty(held, 'bufferedAmount', { get: () => queued })
+        agent.send(JSON.stringify({ type: 'network:entry', sessionId, watchId, entry }))
+        expect(await waitForType(browser, 'network:entry')).toMatchObject({ watchId, entry })
+        queued = 1 << 30
         agent.send(JSON.stringify({ type: 'network:entry', sessionId, watchId, entry }))
         expect(await waitForType(browser, 'network:inspection-error')).toMatchObject({ watchId, message: expect.stringMatching(/incomplete/i) })
         expect(await waitForType(agent, 'network:unwatch')).toMatchObject({ watchId })
@@ -256,7 +367,7 @@ describe('app log routing', () => {
       it('correlates a collector refusal before ready and unwatches on a later unsubscribe', async () => {
         await settings('true')
         const { agent, browser, sessionId } = await fixture({ cookie })
-        const { agent: otherAgent } = await register(['network-inspection'], {}, 'other-device-agent')
+        const { agent: otherAgent } = await register(['ios-har-inspection'], {}, 'other-device-agent')
         subscribe(browser, sessionId)
         const first = await waitForType<NetworkWatch>(agent, 'network:watch')
         ready(otherAgent, sessionId, first.watchId)
@@ -281,13 +392,13 @@ describe('app log routing', () => {
         browser.close()
       })
 
-      it.each([['ios', 10_000], ['android', 75_000]] as const)('expires a pending %s watch at its %i ms deadline and ignores late acknowledgements', async (platform, timeoutMs) => {
+      it('expires a pending iOS HAR watch after 10 seconds and ignores late acknowledgements', async () => {
         await settings('true')
-        const { agent, browser, sessionId } = await fixture({ cookie }, {}, platform)
+        const { agent, browser, sessionId } = await fixture({ cookie })
         // Hold only the inspection deadline. Socket round trips and the heartbeat stay on real time.
         let expire: (() => void) | undefined
         const schedule = vi.spyOn(systemTimerScheduler, 'schedule').mockImplementation((callback, delay) => {
-          expect(delay).toBe(timeoutMs)
+          expect(delay).toBe(10_000)
           expire = callback
           return setTimeout(() => {}, 60_000).unref()
         })

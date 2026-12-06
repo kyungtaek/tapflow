@@ -21,7 +21,7 @@ describe('session network inspector', () => {
   it('clears locally while keeping filters and capturing new requests on the same watch', async () => {
     const { deliver, send, requestId, unmount } = mountInspector()
     deliver({ type: 'network:started', sessionId: 's', watchId: 'watch', requestId })
-    expect(screen.getByRole('status')).toHaveTextContent(/new connections/i)
+    expect(screen.getByRole('status')).toHaveTextContent(/app’s HAR file/i)
     const entry = (row: NetworkInspectionEntry, sessionId = 's', watchId = 'watch') =>
       deliver({ type: 'network:entry', sessionId, watchId, entry: row })
     entry({ ...pending, requestStart: true })

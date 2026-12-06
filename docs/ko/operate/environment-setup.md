@@ -76,64 +76,12 @@ setup은 사용하는 셸에 따라 `~/.zshrc` 또는 `~/.bashrc`에 두 가지 
 
 setup은 시작할 수 있는 기기를 준비하며 기기를 시작하지는 않습니다. 팀원이 기기에서 QA 세션을 열면 에이전트가 기기를 시작하므로 setup을 마친 뒤 직접 시작할 필요가 없습니다.
 
-## QA 시뮬레이터에서 HTTPS 요청 검사하기 {#ios-network-inspection}
+## iOS 앱의 네트워크 HAR 읽기 {#ios-network-inspection}
 
-수동 QA 세션에서 앱의 HTTP 요청을 보려면 iOS 시뮬레이터를 실행하는 Mac에 수집기를 설치하세요. `scripts/network-inspection`이 포함된 tapflow 소스가 필요합니다. iOS 에이전트를 실행하는 macOS 계정으로 로그인하고 저장소 루트에서 진행하세요. 수집기에는 Python 3.12 이상과 `venv`, `pip`가 필요합니다. 팀원은 브라우저로 접속하면 됩니다.
+**Settings → Default → Allow network inspection**을 켜세요. App Center에서 iOS 앱을 추가할 때 **Network HAR file**에 앱 데이터 컨테이너 기준 상대 경로를 입력하세요. 기존 앱은 **Settings → Default → Apps → ⋯ → Edit**에서 수정할 수 있습니다. HAR를 기록하지 않는 앱은 비워 두세요.
 
-1. `xcrun simctl list devices available`에서 QA 전용 시뮬레이터의 UDID를 복사해 기기를 부팅하세요. 이 Mac에서 에이전트를 실행하는 계정으로 인증 기관(CA)을 한 번 생성하세요. 계정에 이미 검사용 CA가 있으면 마지막 생성 명령은 건너뛰고 2단계에서 기존 지문을 사용하세요.
+앱은 요청이 끝날 때마다 `log.entries` 배열을 담은 HAR 1.2 파일을 저장합니다. 임시 파일을 쓴 뒤 기존 파일을 교체하면 에이전트가 완성된 내용을 읽을 수 있습니다. 응답 본문을 보려면 앱이 `response.content.text`를 기록해야 합니다. 토큰 등 민감한 값은 파일에 쓰기 전에 제거하세요.
 
-   ```sh
-   UDID='<시뮬레이터-UDID>'
-   xcrun simctl bootstatus "$UDID" -b
-   scripts/network-inspection/create-ca.sh
-   ```
+파일 크기는 4 MiB까지 지원합니다. 에이전트가 1초마다 파일을 확인해 최근 1,000건을 읽습니다. 텍스트 본문 미리보기는 8 KiB까지 지원합니다.
 
-2. 확인해 둔 SHA-256 지문(새 CA라면 생성 명령이 출력한 값)을 넣어 해당 시뮬레이터에 공개 인증서를 설치하세요. 검사할 시뮬레이터가 여러 대면 기기마다 인증서를 설치합니다. 서명용 개인키는 Mac의 `~/.tapflow/inspection-pki/ca.key`에 보관하세요. 개인키와 인증서, 지문은 저장소에 올리지 마세요.
-
-   ```sh
-   scripts/network-inspection/install-ca.sh "$UDID" "$HOME/.tapflow/inspection-pki/ca.pem" '<SHA-256-지문>'
-   PYTHON=python3.12 scripts/network-inspection/setup-collector.sh --start
-   ```
-
-3. iOS 에이전트를 시작하는 환경에 `TAPFLOW_INSPECTION_SOCKET`을 설정한 뒤 에이전트를 다시 시작하세요. Mac 한 대에서 실행한다면 저장소 루트에서 `pnpm install --frozen-lockfile`과 `pnpm build`로 빌드한 뒤 다음 명령을 실행하세요.
-
-   ```sh
-   export TAPFLOW_INSPECTION_SOCKET="$HOME/.tapflow/inspection-pki/agent.sock"
-   node packages/cli/bin/tapflow.js start --platform ios --device "$UDID"
-   ```
-
-4. macOS **시스템 설정 → 네트워크 → 사용 중인 연결 → 세부사항 → 프록시**에서 현재 설정을 기록하세요. 공용 Mac이라면 네트워크 담당자에게 기존 자동 프록시 구성(PAC) 파일에서 QA API 도메인만 `PROXY 127.0.0.1:49181`로 보내도록 요청하세요. 도메인 규칙 예시는 `scripts/network-inspection/qa-domains.pac`에 있습니다. 인터넷에 직접 연결된 전용 Mac에서 릴레이를 4000번 포트로 실행한다면 **자동 프록시 구성**에 `http://127.0.0.1:4000/tapflow-inspection.pac`을 입력할 수 있습니다. 이 설정을 쓰면 QA API 외에 다른 인터넷 도메인으로 보내는 웹 요청도 수집기를 경유합니다.
-5. 팀원이 네트워크로 접속한다면 [대시보드에 HTTPS를 설정하고](/ko/operate/https) 원격 에이전트도 `wss://`로 연결하세요. 세션을 직접 조작 중인 로그인 사용자만 요청을 볼 수 있습니다. 평문 WebSocket은 루프백으로 직접 연결할 때만 허용됩니다. 리버스 프록시에서 TLS가 끝난다면 릴레이의 `TAPFLOW_TRUSTED_PROXIES`에 프록시 주소를 등록하세요. 프록시에서 `X-Forwarded-Proto`를 `https`로, `X-Forwarded-For`를 접속자의 IP 하나로 덮어쓰고 릴레이까지는 루프백이나 TLS로 연결하세요. 기본 rathole 터널은 VPS와 Mac 사이를 평문으로 연결하므로 이 경로에서 트래픽 검사를 사용할 수 없습니다. 등록한 주소에서 오는 연결은 모두 프록시를 경유한 것으로 처리합니다. 프록시와 같은 호스트의 에이전트도 같은 HTTPS 주소로 접속할 수 있습니다. Admin 계정으로 **Settings → Default**에서 **Allow network inspection**을 켜세요. [QA 세션에서 Network traffic 탭을 열고](/ko/testing/qa-session#network-traffic) 앱에서 새 요청을 보내세요. 샘플로 확인하려면 저장소에서 `scripts/network-inspection/sample/build.sh`를 실행하고 출력된 ZIP 파일을 올리세요. 샘플의 **Send HTTPS request** 버튼은 수집기를 통해 `jsonplaceholder.typicode.com`에서 공개 JSON을 읽습니다. 샘플만 시험할 때는 Mac의 프록시 설정을 바꾸기 전에도 확인할 수 있습니다.
-
-**Allow network inspection**을 끄면 진행 중인 수집이 끝납니다. 수집기를 내릴 때는 먼저 Mac의 프록시 설정을 복원한 뒤 서비스를 중지하세요. 시뮬레이터의 CA 신뢰는 직접 해제하거나 해당 기기를 폐기할 때까지 유지됩니다.
-
-## Android 에뮬레이터에서 HTTP 요청 검사하기 {#android-network-inspection}
-
-에이전트 Mac의 QA 전용 에뮬레이터에서 사용하세요. 캡처 중에는 Android 시스템 프록시를 따르는 연결이 Mac을 경유합니다. 패널에는 선택한 패키지의 고유 UID가 소유한 요청만 표시됩니다. 다른 앱도 DNS나 접속 경로가 달라질 수 있고 캡처를 중지하면 열려 있던 연결이 끊길 수 있습니다. 기존 프록시가 있거나 앱이 UID를 공유하거나 ADB 셸에서 소켓 소유자를 확인할 수 없으면 캡처를 시작하지 않습니다.
-
-1. Android 에이전트를 실행하는 Mac 계정에서 작업하세요. 이 Mac에 검사용 CA가 없으면 `scripts/network-inspection/create-ca.sh`를 한 번 실행하세요. 수집기를 설치하고 다음 환경 변수를 지정한 상태에서 tapflow를 다시 시작하세요.
-
-   ```sh
-   PYTHON=python3.12 scripts/network-inspection/setup-collector.sh --android
-   export TAPFLOW_ANDROID_INSPECTION_COMMAND="$HOME/.tapflow/inspection-runtime/android-inspector"
-   ```
-
-2. QA 빌드에서 테스트 API 도메인에 한해 공개 CA를 신뢰하도록 설정하세요. 디버그 빌드 전용 [네트워크 보안 구성](https://developer.android.com/privacy-and-security/security-config)을 사용할 수 있습니다. 개인 키는 Mac에 보관하세요. Android 프록시를 거치지 않는 요청은 패널에 표시되지 않습니다. 캡처 중에 선택한 앱이 검사 인증서를 거부하면 해당 HTTPS 요청은 실패합니다. QA 인증서를 신뢰하도록 설정하지 않은 로그인 도메인 등에서 이런 일이 생길 수 있습니다. 캡처를 끈 뒤 새 연결로 재시도하면 서버 인증서를 사용합니다. 호스트에서는 tapflow의 기존 에뮬레이터와 ADB를 그대로 사용하고 캡처하는 동안에만 수집기를 실행합니다. 보조 도구나 샘플 APK를 빌드하는 머신에만 JDK와 Android SDK 빌드 도구가 필요합니다.
-3. **Settings → Default → Allow network inspection**을 켜세요. 로그인한 QA 세션에서 APK를 설치하고 **Network traffic**을 여세요. 수집 준비가 끝나면 앱에서 요청을 보내세요. 원격 접속 시 [릴레이의 TLS 설정](#ios-network-inspection)은 iOS와 같습니다.
-
-샘플로 확인하려면 Android SDK와 JDK가 있는 개발 머신에서 `scripts/network-inspection/android-sample/build.sh`를 실행하세요. 출력된 APK를 올리고 **Send HTTPS request**를 누르세요. 샘플은 공개 JSON 테스트 도메인에 한해 이 Mac의 공개 CA를 신뢰합니다. 같은 스크립트에 `"$HOME/.tapflow/inspection-pki/ca.pem" control`을 넘기면 비교용 패키지도 만들 수 있습니다.
-
-캡처를 닫으면 기존 프록시 설정을 복원합니다. 호스트나 에뮬레이터가 비정상 종료되면 이전 프록시가 남아 연결이 끊길 수 있습니다. 이 경우 다시 캡처하기 전에 에이전트 Mac에서 `scripts/network-inspection/README.md`의 Android 복구 명령을 실행하세요.
-
-### 한 릴레이에서 iOS와 Android 샘플 테스트하기
-
-위의 iOS 설정으로 4000번 포트에서 App Center를 실행 중이라면 그대로 두세요. Android 수집기를 설정한 뒤 같은 Mac에서 두 번째 터미널을 열고, 같은 저장소에서 Android 에이전트를 기존 릴레이에 연결하세요.
-
-```sh
-export TAPFLOW_ANDROID_INSPECTION_COMMAND="$HOME/.tapflow/inspection-runtime/android-inspector"
-node packages/cli/bin/tapflow.js agent start --platform android --relay ws://127.0.0.1:4000
-```
-
-Android SDK를 기본 경로 외에 설치했다면 릴레이와 Android 에이전트의 실행 환경에 모두 `ANDROID_HOME`을 설정하세요. 릴레이는 SDK 빌드 도구로 업로드한 APK를 식별합니다.
-
-Mac에서 `http://127.0.0.1:4000/app-center`에 로그인하고 iOS 샘플 ZIP과 Android 샘플 APK를 올리세요. iOS는 **Probe**, Android는 **Inspection probe**를 선택하세요. QA를 시작하고 기기를 선택한 뒤 **Network traffic**을 여세요. 패널이 수집 대기 상태가 되면 샘플 앱의 **Send HTTPS request**를 누르세요. 표시된 요청을 선택하면 상태 코드와 응답 본문을 볼 수 있습니다.
+샘플은 `scripts/network-inspection/sample/build.sh`를 실행한 뒤 출력된 ZIP을 업로드하세요. 번들 ID는 `io.tapflow.lab.Probe`, 파일 경로는 `Library/Caches/tapflow/network.har`입니다. iOS 세션에서 **Network traffic**을 열고 **Send HTTPS request**를 누르세요. 다른 PC에서 패널을 열려면 대시보드에 [HTTPS](/ko/operate/https)를 설정해야 합니다. iOS 에이전트는 앱 파일을 직접 읽습니다.

@@ -86,7 +86,7 @@ interface TouchWatch {
   /** Gestures in a row the log placed nothing for, once it had spoken. */
   misses: number
 }
-const AGENT_CAPABILITIES: AgentCapability[] = ['clipboard', 'full-reset', 'network-control', 'build-download', 'launch-options', 'launch-env', 'touch-cancel', 'field-value', 'keyboard-reset', 'keyboard-state', 'keyboard-set', 'run-reset', 'reach', 'app-logs', 'app-log-watch', 'capture-observe']
+const AGENT_CAPABILITIES: AgentCapability[] = ['clipboard', 'full-reset', 'network-control', 'build-download', 'launch-options', 'launch-env', 'touch-cancel', 'field-value', 'keyboard-reset', 'keyboard-state', 'keyboard-set', 'run-reset', 'reach', 'app-logs', 'app-log-watch', 'capture-observe', 'ios-har-inspection']
 
 // Human prose for each reason. Not in `@tapflowio/protocol`: that package's main entry must stay
 // runtime-free so it erases under `import type` and never reaches the dashboard bundle — a lookup
@@ -147,7 +147,7 @@ import {
 } from '@tapflowio/agent-core'
 import { ScreenCaptureStreamer, type StreamFrame } from './ScreenCaptureStreamer.js'
 import { AppLogStream, APP_LOG_SOCKET_BUFFER_LIMIT, defaultAppLogStreamDeps, inertAppLogStreamDeps, type AppLogStreamDeps } from './AppLogStream.js'
-import { openInspectionLease } from './NetworkInspection.js'
+import { HarInspectionError, HarInspectionFile, watchHarFile } from './NetworkInspection.js'
 import { AppLogWatch, defaultAppLogWatchDeps, inertAppLogWatchDeps, type AppLogWatchDeps } from './AppLogWatch.js'
 import { AudioCaptureStreamer, readSimVolume, applyGain } from './AudioCaptureStreamer.js'
 import { ensureHelperApp, launchAudioHelper, isAudioSupported } from '@tapflowio/audiotap-helper'
@@ -321,7 +321,7 @@ interface DeviceState {
   /** The app the relay asked to watch (`app:logs:watch`): wanted state, kept while the stream is down (a boot, a
    *  shutdown) and raised again when the device is ready. */
   appLogWatch: { watchId: string; bundleId: string } | null
-  networkInspection?: { watchId: string; bundleId: string; controller: AbortController }
+  networkInspection?: { watchId: string; bundleId: string; logPath: string; controller: AbortController }
   appLogWatcher: AppLogWatch | null
   appLogWatchGeneration: number
   /** The run the last stream of this watch left unfinished, handed to the next so it says `exited` first. */
@@ -645,7 +645,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           platform: 'ios',
           // Lets a viewer tell a clipboard-capable agent from one that predates the
           // feature, instead of inferring it from silence. See agent-core AgentCapability.
-          capabilities: path.isAbsolute(process.env.TAPFLOW_INSPECTION_SOCKET ?? '') ? [...AGENT_CAPABILITIES, 'network-inspection'] : AGENT_CAPABILITIES,
+          capabilities: AGENT_CAPABILITIES,
           agentId: getMachineId(),
           agentName: os.hostname(),
           devices: offered,
@@ -1003,29 +1003,32 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
   }
 
-  private watchNetwork(state: DeviceState, watchId: string, bundleId: string): void {
-    if (state.networkInspection?.watchId === watchId && state.networkInspection.bundleId === bundleId) return
+  private watchNetwork(state: DeviceState, watchId: string, bundleId: string, logPath: string): void {
+    if (state.networkInspection?.watchId === watchId && state.networkInspection.bundleId === bundleId && state.networkInspection.logPath === logPath) return
     this.stopNetworkInspection(state)
     const sessionId = state.sessionId
     const controller = new AbortController()
-    state.networkInspection = { watchId, bundleId, controller }
+    state.networkInspection = { watchId, bundleId, logPath, controller }
     const fail = (message: string) => {
       if (controller.signal.aborted) return
       this.stopNetworkInspection(state)
       this.sendMsg({ type: 'network:inspection-error', sessionId, watchId, message })
     }
-    const service = process.env.TAPFLOW_INSPECTION_SOCKET
-    if (!service || !path.isAbsolute(service)) return fail('Network inspection service is not configured')
-    void this.simctl.getAppExecutablePath(state.deviceId, bundleId).then((executablePath) => {
+    void this.simctl.getAppDataContainer(state.deviceId, bundleId, 5_000).then(async (container) => {
       if (controller.signal.aborted) return
-      openInspectionLease(service, { udid: state.deviceId, bundleId, executablePath }, controller.signal, () => {
+      await watchHarFile(new HarInspectionFile(container, logPath), controller.signal, () => {
         this.sendMsg({ type: 'network:watch-ready', sessionId, watchId })
       }, (entry) => {
-        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return this.stopNetworkInspection(state)
-        if (this.ws.bufferedAmount >= APP_LOG_SOCKET_BUFFER_LIMIT) return fail('Network inspection stopped because the relay is too slow')
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+          this.stopNetworkInspection(state)
+          return false
+        }
+        // Leave room for the next (up to 96 KiB) record and for control messages on the same socket.
+        if (this.ws.bufferedAmount >= APP_LOG_SOCKET_BUFFER_LIMIT / 2) return false
         this.sendMsg({ type: 'network:entry', sessionId, watchId, entry })
-      }, fail)
-    }).catch(() => fail('Could not open network inspection for the installed app'))
+        return true
+      })
+    }).catch((err: unknown) => fail(err instanceof HarInspectionError ? err.message : 'Could not read the HAR for the installed app'))
   }
 
   /** Takes the watch's stream down and keeps the watch: `raiseAppLogWatch` brings it back. */
@@ -3098,8 +3101,20 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (requestId === null) break
         const state = this.deviceStates.get(msg.sessionId)
         if (!state) { this.ackNoSession(msg.sessionId, requestId); break }
-        this.ensureTouchHelper(state)
         const { name, phase } = msg.payload as { name: string; phase?: 'down' | 'up' }
+        if (name === 'shake') {
+          // UIKit receives one motion event per notification. A client sending a down/up pair triggers it on release.
+          if (phase === 'down') void this.ackInput(state, 'delivered', requestId)
+          else void this.simctl.shake(state.deviceId).then(
+            () => this.ackInput(state, 'delivered', requestId),
+            (error: unknown) => {
+              logger.warn(`shake ${state.deviceId} failed:`, error)
+              return this.ackInput(state, 'dispatch-failed', requestId)
+            },
+          )
+          break
+        }
+        this.ensureTouchHelper(state)
         // Map the cross-platform button vocabulary (used by MCP) onto this
         // device's actual chrome button names. Dashboard already sends the raw
         // chrome names (e.g. "volume-up"), which pass through unchanged.
@@ -3533,10 +3548,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         break
       }
       case 'network:watch': {
-        const { watchId, bundleId, deviceId } = msg as Partial<NetworkInspectionWatch>
+        const { watchId, bundleId, deviceId, logPath } = msg as Partial<NetworkInspectionWatch>
         const state = this.deviceStates.get(msg.sessionId)
         if (!state || deviceId !== state.deviceId || typeof watchId !== 'string' || !watchId || typeof bundleId !== 'string' || !bundleId) break
-        this.watchNetwork(state, watchId, bundleId)
+        if (typeof logPath !== 'string') break
+        this.watchNetwork(state, watchId, bundleId, logPath)
         break
       }
       case 'network:unwatch': {

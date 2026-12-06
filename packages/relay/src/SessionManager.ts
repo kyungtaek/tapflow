@@ -118,6 +118,8 @@ export interface Session {
    * or cold boot, and a `keepIfInstalled` install is answered as done. Picking the device again installs it.
    */
   installed?: InstalledBuild
+  /** The latest install or launch selects the HAR source independently of app-log capabilities. */
+  inspectionTarget?: InstalledBuild & { pending?: { command: 'install' | 'launch'; requestId: string } }
   /** The install last sent to the agent, and the `keepIfInstalled` requests of the same build waiting on it. Only the
    *  latest: a reply to an older one says nothing about what is on the device now. */
   pendingInstall?: InstalledBuild & { requestId: string; waiters: string[] }

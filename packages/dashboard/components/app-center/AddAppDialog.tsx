@@ -19,6 +19,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { toast } from 'sonner'
+import { HarPathField } from './HarPathField'
 import { createApp } from '@/lib/queries'
 
 type Props = { onSuccess: () => void; canWrite: boolean }
@@ -28,6 +29,7 @@ export function AddAppDialog({ onSuccess, canWrite }: Props) {
   const [name, setName] = useState('')
   const [bundleId, setBundleId] = useState('')
   const [platform, setPlatform] = useState<'ios' | 'android' | 'both'>('ios')
+  const [harPath, setHarPath] = useState('')
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
 
@@ -36,12 +38,14 @@ export function AddAppDialog({ onSuccess, canWrite }: Props) {
     setError('')
     setSaving(true)
     try {
-      const result = await createApp({ name: name.trim(), bundle_id_key: bundleId.trim(), platform })
+      const result = await createApp({ name: name.trim(), bundle_id_key: bundleId.trim(), platform,
+        ...(platform !== 'android' && harPath.trim() ? { ios_har_path: harPath.trim() } : {}) })
       if (!result) { setError('Failed to create app'); return }
       if ('error' in result) { setError(result.error); return }
       setOpen(false)
       setName('')
       setBundleId('')
+      setHarPath('')
       setPlatform('ios')
       toast.success('App created')
       onSuccess()
@@ -106,7 +110,7 @@ export function AddAppDialog({ onSuccess, canWrite }: Props) {
           </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="platform">Platform</Label>
-            <Select value={platform} onValueChange={(v) => setPlatform(v as 'ios' | 'android')}>
+            <Select value={platform} onValueChange={(v) => setPlatform(v as typeof platform)}>
               <SelectTrigger id="platform">
                 <SelectValue />
               </SelectTrigger>
@@ -117,6 +121,7 @@ export function AddAppDialog({ onSuccess, canWrite }: Props) {
               </SelectContent>
             </Select>
           </div>
+          {platform !== 'android' && <HarPathField value={harPath} onChange={setHarPath} />}
           {/* A toast cannot be heard from inside an open dialog — Radix `aria-hidden`s
               everything outside its portal — and this form's failure path fires one. So the
               message is said here, in a region that was mounted before it had anything to

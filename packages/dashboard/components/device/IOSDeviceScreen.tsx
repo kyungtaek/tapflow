@@ -95,8 +95,12 @@ export function IOSDeviceScreen({
           // and the two always land together.
           position: 'absolute', top: '50%', left: '50%',
           width: displayW, height: displayH,
+          touchAction: containerHandlers ? 'none' : undefined,
+          userSelect: containerHandlers ? 'none' : undefined,
+          WebkitTouchCallout: containerHandlers ? 'none' : undefined,
           transform: `translate(-50%, -50%) rotate(${spin.deg}deg)`, transformOrigin: 'center center',
         }}
+        onContextMenu={containerHandlers ? event => event.preventDefault() : undefined}
         {...containerHandlers}
       >
         <img

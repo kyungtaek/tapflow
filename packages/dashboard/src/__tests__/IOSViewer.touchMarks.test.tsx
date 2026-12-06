@@ -89,6 +89,26 @@ describe('IOSViewer — the pointer\'s touch marks', () => {
     expect(discs()).toBe(1)
   })
 
+  it('sends a shake to this session from the Device controls', () => {
+    const { send } = renderViewer()
+    fireEvent.click(screen.getByRole('button', { name: 'Shake device' }))
+    expect(send).toHaveBeenCalledWith({ type: 'input:button', sessionId: 's1', requestId: expect.any(String), payload: { name: 'shake' } })
+  })
+
+  it('keeps contact on a tab bar through a context menu and a second finger lifting', () => {
+    laidOut()
+    const { send, container } = renderViewer()
+    const device = container.querySelector<HTMLElement>('[style*="rotate("]')!
+    const types = () => send.mock.calls.map(([msg]) => msg.type)
+    fireEvent.pointerDown(device, { clientX: 120, clientY: 570, pointerId: 1, button: 0, buttons: 1 })
+    expect(fireEvent.contextMenu(device)).toBe(false)
+    fireEvent.pointerDown(device, { clientX: 160, clientY: 310, pointerId: 2, button: 0, buttons: 1 })
+    fireEvent.pointerUp(device, { pointerId: 2 })
+    expect(types()).toEqual(['input:touch:start'])
+    fireEvent.pointerUp(device, { pointerId: 1 })
+    expect(types()).toEqual(['input:touch:start', 'input:touch:end'])
+  })
+
   // The mark splits into a drag only when the device is sent one: under the input's threshold (2 % of the screen) the
   // device takes a tap, and a swipe drawn there showed something that did not happen (review). Mutation: draw the
   // drag before the threshold check.

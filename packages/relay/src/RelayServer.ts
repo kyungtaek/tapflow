@@ -19,7 +19,7 @@ import { defaultCap, idleToFree, planCapacity, type CapacityDevice, type Capacit
 import { classifyBoot } from './admission/classifyBoot.js'
 import { hostKeyOf } from './admission/hostKey.js'
 import { chooseLease, type LeaseCandidate, type LeaseHost } from './admission/leaseChoice.js'
-import { directionOf, parseInbound, readyFacts } from '@tapflowio/protocol/validate'
+import { directionOf, isInspectionLogPath, parseInbound, readyFacts } from '@tapflowio/protocol/validate'
 import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
 import type { ParsedInbound, ParseFailure, ParseResult } from '@tapflowio/protocol/validate'
 import { Router, json, readBodyLimited } from './router.js'
@@ -57,6 +57,8 @@ import type { KeyframeAwareSender } from '@tapflowio/agent-core/utils'
 
 const logger = createLogger('relay')
 export const APP_LOG_BACKPRESSURE_BYTES = 512 * 1024
+// A 4 MiB saved HAR can arrive as a single burst plus its per-entry WebSocket envelopes.
+const HAR_BACKPRESSURE_BYTES = 8 * 1024 * 1024
 const APP_LOG_DROP_WARN_INTERVAL_MS = 1_000
 /** How many of an armed MCP holder's latest touches may still get an observation (L6a): far more than arrive while one is
  *  on its way (iOS's `acted` within a second of the lift). */
@@ -167,7 +169,6 @@ const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html',
   '.js': 'application/javascript',
   '.css': 'text/css',
-  '.pac': 'application/x-ns-proxy-autoconfig',
   '.json': 'application/json',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -416,7 +417,7 @@ export class RelayServer {
   private readonly inspectionTransport = new WeakSet<WebSocket>()
   private readonly inspectionUsers = new WeakMap<WebSocket, Extract<SocketPrincipal, { via: 'cookie' }>>()
   private readonly inspections = new Map<string, {
-    watchId: string; agent: WebSocket; holder: WebSocket; bundleId: string; requestId?: string
+    watchId: string; agent: WebSocket; holder: WebSocket; bundleId: string; logPath: string; appId: number; requestId?: string
     pending: ReturnType<typeof setTimeout> | null
   }>()
   /** Each session's app log watch, for an agent naming `app-log-watch`: which app, under which id. Forwarded output
@@ -682,13 +683,13 @@ export class RelayServer {
     // apps
     this.router.get('/api/v1/apps', handleListApps)
     this.router.post('/api/v1/apps', handleCreateApp)
-    this.router.patch('/api/v1/apps/:id', handleUpdateApp)
-    this.router.post('/api/v1/apps/:id/merge', handleMergeApp)
-    this.router.post('/api/v1/apps/:id/split', handleSplitApp)
+    this.router.patch('/api/v1/apps/:id', (req, res, params) => handleUpdateApp(req, res, params, this.refreshInspectionSources))
+    this.router.post('/api/v1/apps/:id/merge', (req, res, params) => handleMergeApp(req, res, params, this.refreshInspectionSources))
+    this.router.post('/api/v1/apps/:id/split', (req, res, params) => handleSplitApp(req, res, params, this.refreshInspectionSources))
     this.router.put('/api/v1/device-prefs', handlePutDevicePrefs)
     this.router.put('/api/v1/device-favourites', handleDeviceFavourite)
     this.router.delete('/api/v1/device-favourites', handleDeviceFavourite)
-    this.router.delete('/api/v1/apps/:id', (req, res, params) => handleDeleteApp(req, res, params, this.buildFileDirs()))
+    this.router.delete('/api/v1/apps/:id', (req, res, params) => handleDeleteApp(req, res, params, this.buildFileDirs(), this.refreshInspectionSources))
 
     // builds
     this.router.get('/api/v1/builds', handleListBuilds)
@@ -1406,7 +1407,7 @@ export class RelayServer {
       // Only an accepted token was used; a refused one keeps its "last used".
       if (pat) touchPat(pat.patId)
       userId = cookie?.userId ?? pat?.userId
-      // Screen watching retains its existing handshake policy. Inspection can carry decrypted app
+      // Screen watching retains its existing handshake policy. A HAR can contain private request and response
       // bodies, so it needs a current browser credential even on loopback; a CI view PAT cannot start it.
       this.mayWatch.set(ws, cookie !== null || (!isLocal && pat !== null && pat.scopes.includes(VIEW_SCOPE)))
       if (cookie) {
@@ -2002,6 +2003,7 @@ export class RelayServer {
         // that were would settle itself with its own done or error.
         if (facts.cold !== false) {
           session.installed = undefined
+          session.inspectionTarget = undefined
           this.endInspection(session.id)
         }
         // The steps were taken on a device that has since been off; replaying them would start somewhere else.
@@ -2044,7 +2046,7 @@ export class RelayServer {
       case 'network:entry': {
         const watch = this.inspectionForAgent(ws, msg)
         if (!watch || watch.pending !== null) break
-        if (watch.holder.bufferedAmount >= APP_LOG_BACKPRESSURE_BYTES) {
+        if (watch.holder.bufferedAmount >= HAR_BACKPRESSURE_BYTES) {
           this.endInspection(msg.sessionId, 'Capture incomplete: the browser could not keep up with network traffic.')
         } else {
           const browserSocket = watch.holder
@@ -2105,6 +2107,15 @@ export class RelayServer {
         // A failed install counts too: iOS removes the old app first, so the screen it leaves is the home screen.
         if (session && (msg.type === 'app:install-done' || msg.type === 'app:install-error' || msg.type === 'app:launch-done' || msg.type === 'app:clear-state-done')) {
           this.captures.noteAppDone(session.id, captureHolder(session), msg.requestId)
+        }
+        if (session?.agentSocket === ws && (msg.type === 'app:install-done' || msg.type === 'app:install-error' ||
+            msg.type === 'app:launch-done' || msg.type === 'app:launch-error')) {
+          const target = session.inspectionTarget
+          const pending = target?.pending
+          if (pending && pending.requestId === msg.requestId && msg.type.startsWith(`app:${pending.command}-`)) {
+            if (msg.type.endsWith('-done')) delete target.pending
+            else session.inspectionTarget = undefined
+          }
         }
         if (session && (msg.type === 'app:install-done' || msg.type === 'app:install-error')) {
           const reason = typeof raw['message'] === 'string' ? raw['message'] : undefined
@@ -4005,6 +4016,10 @@ export class RelayServer {
         return
       }
       if (!pending && session.installed && sameBuild(session.installed, thisBuild)) {
+        if (!session.inspectionTarget || session.inspectionTarget.pending || !sameBuild(session.inspectionTarget, thisBuild)) {
+          this.endInspection(sessionId, 'The selected build changed.')
+          session.inspectionTarget = thisBuild
+        }
         this.sendTo(ws, { type: 'app:install-done', sessionId, requestId })
         return
       }
@@ -4039,6 +4054,7 @@ export class RelayServer {
     // Whatever was on the device is uninstalled first, so the record goes now rather than when this one lands.
     this.forgetInstall(session, 'Replaced by another install on this device')
     session.pendingInstall = { ...thisBuild, requestId, waiters: [] }
+    session.inspectionTarget = { ...thisBuild, pending: { command: 'install', requestId } }
     this.appLogLaunches.delete(sessionId)
     this.sendTo(session.agentSocket, {
       type: 'app:install',
@@ -4087,12 +4103,38 @@ export class RelayServer {
     this.sendTo(session.agentSocket, { type: 'app:logs:watch', sessionId: session.id, watchId: watch.watchId, bundleId })
   }
 
+  private inspectionSource(session: Session | undefined) {
+    const target = session?.inspectionTarget
+    if (session?.agentPlatform !== 'ios' || !target || target.pending) return
+    // A legacy or explicitly routed build can carry another platform's ID. Both IDs, the app,
+    // the platform and the stored build file must agree before asking the agent to read a file.
+    const source = getDb().prepare(`
+      SELECT ids.app_id AS appId, ids.bundle_id AS bundleId, ids.ios_har_path AS logPath
+      FROM builds b JOIN app_bundle_ids ids
+        ON ids.app_id = b.app_id AND ids.bundle_id = b.bundle_id AND ids.platform = b.platform
+      WHERE b.id = ? AND b.file_path = ? AND b.platform = 'ios'
+    `).get(target.buildId, target.filePath) as { appId: number; bundleId: string; logPath: string | null } | undefined
+    if (source && isInspectionLogPath(source.logPath)) return { ...source, logPath: source.logPath }
+  }
+
+  private inspectionSourceIsCurrent(sessionId: string, watch: { appId: number; bundleId: string; logPath: string }): boolean {
+    const source = this.inspectionSource(this.sessions.get(sessionId))
+    return source?.appId === watch.appId && source.bundleId === watch.bundleId && source.logPath === watch.logPath
+  }
+
+  private readonly refreshInspectionSources = (): void => {
+    for (const [sessionId, watch] of this.inspections) {
+      if (!this.inspectionSourceIsCurrent(sessionId, watch)) this.endInspection(sessionId, 'The app’s network HAR configuration changed.')
+    }
+  }
+
   private inspectionForAgent(ws: WebSocket, { sessionId, watchId }: { sessionId: string; watchId: string }) {
     const watch = this.inspections.get(sessionId)
     if (!watch || watch.agent !== ws || watch.watchId !== watchId) return
     const session = this.sessions.get(sessionId)
     if (session?.agentSocket !== ws || session.browserSocket !== watch.holder ||
-        isAiClientKind(session.holderKind) || watch.holder.readyState !== WebSocket.OPEN || !networkInspectionEnabled()) {
+        isAiClientKind(session.holderKind) || watch.holder.readyState !== WebSocket.OPEN || !networkInspectionEnabled() ||
+        !this.inspectionSourceIsCurrent(sessionId, watch)) {
       this.endInspection(sessionId)
       return
     }
@@ -4119,20 +4161,21 @@ export class RelayServer {
     if (!this.inspectionTransport.has(ws) || !this.inspectionTransport.has(session.agentSocket)) {
       return fail('Network inspection requires protected browser and device-agent connections.')
     }
-    if (session.agentSocket.readyState !== WebSocket.OPEN || !hasCapability(session.agentCapabilities, 'network-inspection')) {
-      return fail('The device agent does not provide network inspection.')
+    if (session.agentPlatform !== 'ios' || session.agentSocket.readyState !== WebSocket.OPEN ||
+        !hasCapability(session.agentCapabilities, 'ios-har-inspection')) {
+      return fail('This device agent does not support iOS HAR inspection.')
     }
-    const bundleId = this.appLogWatches.get(sessionId)?.bundleId ?? this.bundleOfBuild(session.installed)
-    if (!bundleId) return fail('Install or launch a build in this session first.')
+    if (!session.inspectionTarget || session.inspectionTarget.pending) return fail('Install or launch a build in this session first.')
+    const source = this.inspectionSource(session)
+    if (!source) return fail('Set the Network HAR file for this iOS bundle in Settings → Default → Apps.')
     this.endInspection(sessionId)
     const watchId = randomUUID()
-    // Android first releases any previous emulator proxy lease, then prepares its ADB gateway.
-    const readyTimeoutMs = session.agentPlatform === 'android' ? 75_000 : 10_000
     const pending = systemTimerScheduler.schedule(() => {
-      if (this.inspections.get(sessionId)?.watchId === watchId) this.endInspection(sessionId, 'Timed out waiting for the network collector.')
-    }, readyTimeoutMs)
-    this.inspections.set(sessionId, { watchId, bundleId, requestId, pending, agent: session.agentSocket, holder: ws })
-    this.sendTo(session.agentSocket, { type: 'network:watch', sessionId, deviceId: session.deviceId, bundleId, watchId })
+      if (this.inspections.get(sessionId)?.watchId === watchId) this.endInspection(sessionId, 'Timed out waiting for the app’s HAR file.')
+    }, 10_000)
+    this.inspections.set(sessionId, { ...source, watchId, requestId, pending, agent: session.agentSocket, holder: ws })
+    this.sendTo(session.agentSocket, { type: 'network:watch', sessionId, deviceId: session.deviceId,
+      bundleId: source.bundleId, logPath: source.logPath, watchId })
   }
 
   private endInspection(sessionId: string, error?: string): void {
@@ -4144,7 +4187,7 @@ export class RelayServer {
     if (watch.holder.readyState !== WebSocket.OPEN) return
     if (error !== undefined || watch.pending !== null) {
       this.sendTo(watch.holder, { type: 'network:inspection-error', sessionId, requestId: watch.requestId,
-        watchId: watch.pending === null ? watch.watchId : undefined, message: error ?? 'Capture stopped before the collector was ready.' })
+        watchId: watch.pending === null ? watch.watchId : undefined, message: error ?? 'Capture stopped before the HAR file was ready.' })
     } else {
       this.sendTo(watch.holder, { type: 'network:stopped', sessionId, watchId: watch.watchId })
     }
@@ -4185,8 +4228,6 @@ export class RelayServer {
     session.pendingInstall = undefined
     session.installed = done ? { buildId: pending.buildId, filePath: pending.filePath } : undefined
     const installedBundle = done ? this.bundleOfBuild(pending) : null
-    const inspection = this.inspections.get(session.id)
-    if (inspection && inspection.bundleId !== installedBundle) this.endInspection(session.id)
     this.syncAppLogWatch(session, installedBundle ? { bundleId: installedBundle } : {})
     for (const waiter of pending.waiters) {
       // The agent's own reason. Its reply goes out under the original id, which a reconnected viewer has let go of.
@@ -4197,6 +4238,7 @@ export class RelayServer {
   /** The device may no longer have the app the record names. */
   private forgetInstall(session: Session, reason: string): void {
     this.endInspection(session.id)
+    session.inspectionTarget = undefined
     session.installed = undefined
     this.dropPendingInstall(session, reason)
   }
@@ -4263,8 +4305,8 @@ export class RelayServer {
 
     // See `handleBrowserAppInstall` — the door refuses a malformed id and answers it.
     const build = getDb()
-      .prepare('SELECT bundle_id FROM builds WHERE id = ?')
-      .get(msg.buildId) as { bundle_id: string | null } | undefined
+      .prepare('SELECT file_path, bundle_id FROM builds WHERE id = ?')
+      .get(msg.buildId) as { file_path: string; bundle_id: string | null } | undefined
     if (!build?.bundle_id) return fail('Bundle ID not available for this build')
 
     if (session.agentSocket.readyState !== WebSocket.OPEN) return fail('agent offline')
@@ -4292,8 +4334,11 @@ export class RelayServer {
     // value is the request's.
     // Before the launch, so the app's first lines have a watch to land in. Normally there is one already, from the
     // install; this covers an app installed before the relay last started.
-    const inspection = this.inspections.get(sessionId)
-    if (inspection && inspection.bundleId !== build.bundle_id) this.endInspection(sessionId)
+    const launchBuild = { buildId: msg.buildId, filePath: build.file_path }
+    if (!session.inspectionTarget || session.inspectionTarget.pending || !sameBuild(session.inspectionTarget, launchBuild)) {
+      this.endInspection(sessionId)
+      session.inspectionTarget = { ...launchBuild, pending: { command: 'launch', requestId } }
+    }
     const watched = hasCapability(session.agentCapabilities, 'app-log-watch')
     if (watched) this.syncAppLogWatch(session, { bundleId: build.bundle_id })
     this.sendTo(session.agentSocket, {

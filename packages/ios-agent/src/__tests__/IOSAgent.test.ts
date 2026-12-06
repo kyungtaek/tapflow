@@ -1,8 +1,6 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
 import fs from 'fs'
 import http from 'http'
-import { createServer as createSocketServer } from 'node:net'
-import { once } from 'node:events'
 import os from 'os'
 import path from 'path'
 import { spawnSync } from 'child_process'
@@ -211,6 +209,7 @@ function mockSimctl(booted: boolean | 'unknown' = false): SimctlWrapper {
     openUrl: vi.fn().mockResolvedValue(undefined),
     installApp: vi.fn().mockResolvedValue(undefined),
     launchApp: vi.fn().mockResolvedValue(null),
+    getAppDataContainer: vi.fn(),
     getAppExecutablePath: vi.fn().mockResolvedValue('/sim/Example.app/Example'),
     screenshot: vi.fn().mockResolvedValue(Buffer.from('png')),
     syncKeyboardsFromLanguages: vi.fn().mockResolvedValue(undefined),
@@ -233,6 +232,7 @@ function mockSimctl(booted: boolean | 'unknown' = false): SimctlWrapper {
     setSimulatorEnv: vi.fn().mockResolvedValue(undefined),
     // Every boot stands the simulator up (#910). Absent, that step threw into the rotation queue's
     // `.catch` and every boot test ran the failure path without saying so.
+    shake: vi.fn().mockResolvedValue(undefined),
     rotate: vi.fn().mockResolvedValue(undefined),
   } as unknown as SimctlWrapper
   // `handleDeviceBoot` awaits this before it announces readiness (#486). The real one polls
@@ -5026,77 +5026,77 @@ describe('IOSAgent', () => {
         agent.disconnect(); browser.close()
       })
 
-      describe('network inspection lease', () => {
+      describe('HAR file inspection', () => {
         async function fixture() {
-          const dir = await fs.promises.mkdtemp('/tmp/tapflow-inspection-')
-          const socketPath = path.join(dir, 'service.sock')
-          const server = createSocketServer()
-          server.listen(socketPath)
-          await once(server, 'listening')
-          vi.stubEnv('TAPFLOW_INSPECTION_SOCKET', socketPath)
+          const dir = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'tapflow-har-agent-')))
           const { simctl, agent, browser } = await bootedAgent()
+          vi.mocked(simctl.getAppDataContainer).mockResolvedValue(dir)
           const send = vi.spyOn(agent as unknown as { sendMsg(message: unknown): void }, 'sendMsg')
-          const peers: import('node:net').Socket[] = []
-          const watch = (watchId: string) => deliver(agent, {
-            type: 'network:watch', sessionId: agent.sessionId, watchId, deviceId: 'dev-1', bundleId: 'com.example.app',
+          const watch = (watchId: string, logPath = 'capture.har') => deliver(agent, {
+            type: 'network:watch', sessionId: agent.sessionId, watchId, deviceId: 'dev-1', bundleId: 'com.example.app', logPath,
           })
-          const open = async (watchId: string) => {
-            const connected = once(server, 'connection')
-            watch(watchId)
-            const [peer] = await connected as [import('node:net').Socket]
-            peers.push(peer)
-            const [line] = await once(peer, 'data') as [Buffer]
-            expect(JSON.parse(line.toString())).toEqual({
-              udid: 'dev-1', bundleId: 'com.example.app', executablePath: '/sim/Example.app/Example', ackReady: true,
-            })
-            return peer
-          }
           const cleanup = async () => {
             agent.disconnect()
             browser.close()
-            for (const peer of peers) peer.destroy()
-            vi.unstubAllEnvs()
-            await new Promise<void>((resolve) => server.close(() => resolve()))
             await fs.promises.rm(dir, { recursive: true, force: true })
           }
-          return { agent, simctl, watch, open, send, cleanup }
+          return { agent, simctl, watch, send, cleanup, dir }
         }
 
-        it('streams a fragmented record for the installed image and ends the lease on service error', async () => {
-          const { simctl, agent, send, open, cleanup } = await fixture()
+        it('reads the configured HAR from the bundle on this simulator and acknowledges before streaming', async () => {
+          const { dir, agent, simctl, send, watch, cleanup } = await fixture()
           try {
-            const peer = await open('w-1')
-            expect(simctl.getAppExecutablePath).toHaveBeenCalledWith('dev-1', 'com.example.app')
+            await fs.promises.writeFile(path.join(dir, 'capture.har'), JSON.stringify({ log: { version: '1.2', entries: [{
+              startedDateTime: '2026-12-05T00:00:00Z', request: { method: 'GET', url: 'https://example.org/api' },
+              response: { status: 204 }, time: 5,
+            }] } }))
+            const socket = (agent as unknown as { ws: WebSocket }).ws
+            const buffered = vi.fn().mockReturnValueOnce(600 * 1024).mockReturnValue(0)
+            Object.defineProperty(socket, 'bufferedAmount', { get: buffered, configurable: true })
+            watch('w-1')
+            await vi.waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'network:entry' })))
+            expect(buffered.mock.calls.length).toBeGreaterThanOrEqual(2)
+            expect(simctl.getAppDataContainer).toHaveBeenCalledWith('dev-1', 'com.example.app', 5000)
+            expect(send.mock.calls.map(call => call[0]).filter(m =>
+              typeof m === 'object' && m && 'watchId' in m)).toEqual([
+              { type: 'network:watch-ready', sessionId: agent.sessionId, watchId: 'w-1' },
+              { type: 'network:entry', sessionId: agent.sessionId, watchId: 'w-1', entry: expect.objectContaining({
+                requestStart: true, method: 'GET', url: 'https://example.org/api', status: 204, durationMs: 5,
+              }) },
+            ])
+          } finally { await cleanup() }
+        })
+
+        it('aborts replaced, unsubscribed and disconnected watches and rejects a host path', async () => {
+          const { agent, watch, send, cleanup } = await fixture()
+          try {
+            const watches = (agent as unknown as {
+              deviceStates: Map<string, { networkInspection?: { controller: AbortController } }>
+            }).deviceStates.get(agent.sessionId!)!
+            watch('w-1')
+            const first = watches.networkInspection!.controller.signal
+            watch('w-2')
+            expect(first.aborted).toBe(true)
+            await vi.waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'network:watch-ready', watchId: 'w-2' })))
+            const second = watches.networkInspection!.controller.signal
             deliver(agent, { type: 'network:unwatch', sessionId: agent.sessionId, watchId: 'stale' })
-            const entry = {
-              id: 'one', startedAt: '2026-12-05T00:00:00.000Z', method: 'GET', url: 'https://example.com/feed',
-              status: 200, durationMs: 15, requestHeaders: {}, responseHeaders: {}, responseBody: '응답',
-            }
-            const ready = { type: 'network:watch-ready', sessionId: agent.sessionId, watchId: 'w-1' }
-            expect(send).not.toHaveBeenCalledWith(ready)
-            peer.write('{"ready":true}\n')
-            await vi.waitFor(() => expect(send).toHaveBeenCalledWith(ready))
-            const row = Buffer.from(JSON.stringify({ entry }) + '\n')
-            const mid = row.indexOf('응답') + 1
-            peer.write(row.subarray(0, mid))
-            peer.write(row.subarray(mid))
-            await vi.waitFor(() => expect(send).toHaveBeenCalledWith({
-              type: 'network:entry', sessionId: agent.sessionId, watchId: 'w-1', entry,
-            }))
-            const closed = once(peer, 'close')
-            peer.write('{"error":"service is busy"}\n')
-            await closed
-            expect(send).toHaveBeenCalledWith({
-              type: 'network:inspection-error', sessionId: agent.sessionId, watchId: 'w-1', message: 'service is busy',
-            })
+            expect(second.aborted).toBe(false)
+            deliver(agent, { type: 'network:unwatch', sessionId: agent.sessionId, watchId: 'w-2' })
+            expect(second.aborted).toBe(true)
+            watch('bad', '/private/etc/host.har')
+            await vi.waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'network:inspection-error', watchId: 'bad' })))
+            watch('live')
+            const live = watches.networkInspection!.controller.signal
+            const socket = (agent as unknown as { ws: WebSocket }).ws
+            socket.terminate()
+            await vi.waitFor(() => expect(live.aborted).toBe(true))
           } finally { await cleanup() }
         })
 
         it('ends a ready watch even if the simulator cannot shut down', async () => {
-          const { agent, simctl, send, open, cleanup } = await fixture()
+          const { agent, simctl, send, watch, cleanup } = await fixture()
           try {
-            const peer = await open('running')
-            peer.write('{"ready":true}\n')
+            watch('running')
             await vi.waitFor(() => expect(send).toHaveBeenCalledWith({
               type: 'network:watch-ready', sessionId: agent.sessionId, watchId: 'running',
             }))
@@ -5107,43 +5107,6 @@ describe('IOSAgent', () => {
               type: 'network:inspection-error', sessionId: agent.sessionId, watchId: 'running',
               message: 'Capture stopped because the simulator is shutting down.',
             })
-          } finally { await cleanup() }
-        })
-
-        it('releases each socket on replacement, unsubscribe, and relay disconnect', async () => {
-          const { agent, open, cleanup } = await fixture()
-          try {
-            const first = await open('w-1')
-            const firstClosed = once(first, 'close')
-            const second = await open('w-2')
-            await firstClosed
-            const secondClosed = once(second, 'close')
-            deliver(agent, { type: 'network:unwatch', sessionId: agent.sessionId, watchId: 'w-2' })
-            await secondClosed
-            const third = await open('w-3')
-            const thirdClosed = once(third, 'close')
-            const ws = (agent as unknown as { ws: WebSocket }).ws
-            ws.terminate()
-            await thirdClosed
-          } finally { await cleanup() }
-        })
-
-        it.each<[string | Buffer, string]>([
-          [Buffer.concat([Buffer.from('{"error":"'), Buffer.from([0xff]), Buffer.from('"}\n')]), 'Invalid network inspection service record'],
-          ['{"entry":{"url":"oops"}}\n', 'Invalid network inspection service entry'],
-          ['{"ready":false}\n', 'Invalid network inspection acknowledgement'],
-          ['{"ready":true}\n{"ready":true}\n', 'Invalid network inspection acknowledgement'],
-          ['{"entry":{"id":"a","startedAt":"2026-12-05T00:00:00Z","method":"GET","url":"https://example.org","requestHeaders":{},"responseHeaders":{}}}\n', 'Network inspection service has not confirmed this capture'],
-          ['!\n', 'Invalid network inspection service record'],
-          ['A'.repeat(98 * 1024), 'Network inspection service sent an oversized record'],
-        ])('rejects an invalid service frame (%#)', async (frame, message) => {
-          const { agent, send, open, cleanup } = await fixture()
-          try {
-            const peer = await open('bad')
-            const closed = once(peer, 'close')
-            peer.write(frame)
-            await closed
-            expect(send).toHaveBeenCalledWith({ type: 'network:inspection-error', sessionId: agent.sessionId, watchId: 'bad', message })
           } finally { await cleanup() }
         })
       })
@@ -6298,6 +6261,34 @@ describe('IOSAgent', () => {
       agent.disconnect()
       browser.close()
     })
+  })
+
+  it('shakes the session device once and reports dispatch failure to the browser', async () => {
+    const browser = new WebSocket(`ws://localhost:${port}`)
+    await waitForOpen(browser)
+    const sim = mockSimctl(true)
+    const agent = new IOSAgent({ intervalMs: 50 }, sim)
+    await agent.connect(`ws://localhost:${port}`)
+    try {
+      const sessionId = agent.sessionId
+      browser.send(JSON.stringify({ type: 'session:start', sessionId }))
+      await waitForType(browser, 'session:joined')
+      browser.send(JSON.stringify({ type: 'device:boot', requestId: 'boot-shake', sessionId, payload: { deviceId: 'dev-1' } }))
+      await waitForType(browser, 'device:ready')
+      const shake = (requestId: string, phase?: string) =>
+        browser.send(JSON.stringify({ type: 'input:button', sessionId, requestId, payload: { name: 'shake', phase } }))
+      shake('shake-down', 'down')
+      expect(await waitForType(browser, 'input:done')).toMatchObject({ requestId: 'shake-down' })
+      shake('shake-up', 'up')
+      expect(await waitForType(browser, 'input:done')).toMatchObject({ requestId: 'shake-up' })
+      expect(vi.mocked(sim.shake).mock.calls).toEqual([['dev-1']])
+      vi.mocked(sim.shake).mockRejectedValueOnce(new Error('Simulator refused notification'))
+      shake('shake-failed')
+      expect(await waitForType(browser, 'input:error')).toMatchObject({ requestId: 'shake-failed', reason: 'dispatch-failed' })
+    } finally {
+      agent.disconnect()
+      browser.close()
+    }
   })
 
   describe('input:keyboard:toggle handler', () => {

@@ -33,7 +33,7 @@ export function NetworkInspectionSetting({ enabled }: { enabled: boolean }) {
       <div className="grid gap-1">
         <Label htmlFor="network-inspection">Allow network inspection</Label>
         <p className="text-sm text-muted-foreground" id="network-inspection-help">
-          Let testers inspect their app’s HTTP requests and responses in supported iOS and Android QA sessions. Turning this off ends active captures.
+          Let testers read requests and responses from their app’s HAR file during iOS QA sessions. Turning this off ends active captures.
         </p>
       </div>
       <Switch id="network-inspection" aria-describedby="network-inspection-help" checked={enabled}

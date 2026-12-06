@@ -42,6 +42,7 @@ export interface Recording {
 }
 
 export interface App {
+  ios_har_path?: string | null
   id: number
   name: string
   /** Null for an app a merge left with builds but no ID (#1086). */

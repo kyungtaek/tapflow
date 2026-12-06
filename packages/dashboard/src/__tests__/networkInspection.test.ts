@@ -50,6 +50,14 @@ describe('network inspection', () => {
     expect(har?.response.redirectURL).toBe('')
   })
 
+  it('preserves body media types saved by the app when its HAR omitted Content-Type headers', () => {
+    const source = { ...entry('1'), requestMimeType: 'application/json', responseMimeType: 'text/plain',
+      requestHeaders: {}, responseHeaders: {} }
+    const exported = toHar([source]).log.entries[0]
+    expect(exported?.request.postData?.mimeType).toBe('application/json')
+    expect(exported?.response.content.mimeType).toBe('text/plain')
+  })
+
   it('exports query strings, header pairs, bodies and elapsed time in HAR 1.2', () => {
     const har = toHar([entry('1')]).log
     expect(har.version).toBe('1.2')

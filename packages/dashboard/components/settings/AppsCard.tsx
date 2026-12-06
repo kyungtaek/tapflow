@@ -7,6 +7,7 @@ import {
 import { Ellipsis, GripVertical } from 'lucide-react'
 import { toast } from 'sonner'
 import { queryKeys } from '@/lib/queries'
+import { HarPathField } from '@/components/app-center/HarPathField'
 import type { App } from '@/lib/types'
 import { canDrop, canSplit, rowsOf, UNKNOWN_BUNDLE_ID, whyFixed, type AppRow } from '@/lib/appRows'
 import { cn } from '@/lib/utils'
@@ -99,12 +100,14 @@ export function AppsCard({ apps }: { apps: App[] }) {
   // ── Renaming ────────────────────────────────────────────────────────────
   const [editing, setEditing] = useState<App | null>(null)
   const [nameDraft, setNameDraft] = useState('')
+  const [harDraft, setHarDraft] = useState('')
   const [nameBusy, setNameBusy] = useState(false)
   const [nameError, setNameError] = useState<string | null>(null)
 
   function openEdit(app: App) {
     focusAfterRef.current = menuOf(app.id)
     setNameDraft(app.name)
+    setHarDraft(app.ios_har_path ?? '')
     setNameError(null)
     setEditing(app)
   }
@@ -119,10 +122,16 @@ export function AppsCard({ apps }: { apps: App[] }) {
         method: 'PATCH',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: nameDraft.trim() }),
+        body: JSON.stringify({ name: nameDraft.trim(),
+          ...(editing.bundle_ids.ios && harDraft.trim() !== (editing.ios_har_path ?? '') ? { ios_har_path: harDraft.trim() || null } : {}),
+        }),
       })
       // Said inside the dialog: a toast is hidden from screen readers while it is open.
-      if (!res.ok) { setNameError('Failed to update app'); return }
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({})) as { error?: string }
+        setNameError(body.error ?? 'Failed to update app')
+        return
+      }
       void queryClient.invalidateQueries({ queryKey: queryKeys.apps })
       setEditing(null)
       toast.success('App updated')
@@ -386,6 +395,7 @@ export function AppsCard({ apps }: { apps: App[] }) {
               <Label htmlFor="app-name">App name</Label>
               <Input id="app-name" value={nameDraft} onChange={(e) => setNameDraft(e.target.value)} />
             </div>
+            {editing?.bundle_ids.ios && <HarPathField value={harDraft} onChange={setHarDraft} />}
             <p role="status" className="text-sm text-destructive">{nameError}</p>
             <DialogFooter>
               <Button type="button" variant="outline" className="w-24" onClick={() => setEditing(null)}>Cancel</Button>

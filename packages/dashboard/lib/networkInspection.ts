@@ -84,11 +84,11 @@ export function toHar(rows: InspectionEntry[]) {
         request: {
           method: row.method, url: row.url, httpVersion: '', cookies: [], headers: harHeaders(row.requestHeaders),
           queryString, headersSize: -1, bodySize: -1,
-          ...(row.requestBody !== undefined && { postData: { mimeType: header(row.requestHeaders, 'content-type'), text: row.requestBody } }),
+          ...(row.requestBody !== undefined && { postData: { mimeType: row.requestMimeType ?? header(row.requestHeaders, 'content-type'), text: row.requestBody } }),
         },
         response: {
           status: row.status ?? 0, statusText: '', httpVersion: '', cookies: [], headers: harHeaders(row.responseHeaders),
-          content: { size: -1, mimeType: header(row.responseHeaders, 'content-type'), text: row.responseBody },
+          content: { size: -1, mimeType: row.responseMimeType ?? header(row.responseHeaders, 'content-type'), text: row.responseBody },
           redirectURL: '', headersSize: -1, bodySize: -1,
         },
         cache: {}, timings: { send: 0, wait: row.durationMs ?? 0, receive: 0 },

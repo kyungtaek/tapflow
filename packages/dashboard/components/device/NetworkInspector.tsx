@@ -48,7 +48,7 @@ function Capture({ sessionId, send, listen }: Props) {
       if (ended || !('sessionId' in msg) || msg.sessionId !== sessionId) return
       if (msg.type === 'network:started' && watch === undefined && msg.requestId === requestId) {
         watch = msg.watchId
-        setMessage('Listening for requests on new connections')
+        setMessage('Reading the app’s HAR file')
       } else if (msg.type === 'network:entry' && watch && msg.watchId === watch) {
         if (!buffer.add(msg.entry)) return
         if (frame === undefined) frame = requestAnimationFrame(() => {

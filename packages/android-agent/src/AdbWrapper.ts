@@ -17,7 +17,7 @@ const logger = createLogger('android-agent:adb-wrapper')
 
 // The tree dump that reads a screen which never goes idle (`uidump/src/.../TreeDump.java`, built by
 // `scripts/build-uidump.sh`). Resolved from `dist/` and `src/` alike.
-export const UIDUMP_JAR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../bin/tapflow-uidump.jar')
+const UIDUMP_JAR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../bin/tapflow-uidump.jar')
 // How long the dump waits for the screen to go quiet before reading it anyway. `uiautomator dump` asks for a second
 // of quiet and fails after ten; this asks for 300 ms and reads the screen as it is after a second.
 const UIDUMP_IDLE_MS = 1000

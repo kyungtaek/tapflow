@@ -72,8 +72,8 @@ describe('DeviceViewer only acts on app-command replies it asked for', () => {
     expect(input).toHaveValue('demo')
   })
 
-  it.each(['ios', 'android'] as const)('inspects traffic in the %s tools panel after install and clears it on agent loss', async (platform) => {
-    live(7, true, ['network-inspection'], platform)
+  it('inspects traffic in the iOS tools panel after install and clears it on agent loss', async () => {
+    live(7, true, ['ios-har-inspection'], 'ios')
     expect(screen.queryByRole('tab', { name: 'Network traffic' })).toBeNull()
     act(() => { deliver!({ type: 'app:install-done', sessionId: 'mine', requestId: sentId('app:install') }) })
     const user = userEvent.setup()
@@ -107,10 +107,12 @@ describe('DeviceViewer only acts on app-command replies it asked for', () => {
   })
 
   it.each([
-    { enabled: false, capabilities: ['network-inspection'] },
-    { enabled: true, capabilities: [] },
-  ])('keeps the existing Android tools when inspection is unavailable ($enabled, $capabilities)', ({ enabled, capabilities }) => {
-    live(7, enabled, capabilities, 'android')
+    { platform: 'android', enabled: true, capabilities: ['ios-har-inspection'] },
+    { platform: 'ios', enabled: true, capabilities: ['network-inspection'] },
+    { platform: 'ios', enabled: false, capabilities: ['ios-har-inspection'] },
+    { platform: 'android', enabled: true, capabilities: [] },
+  ] as const)('keeps $platform tools when HAR inspection is unavailable ($enabled, $capabilities)', ({ platform, enabled, capabilities }) => {
+    live(7, enabled, [...capabilities], platform)
     act(() => { deliver!({ type: 'app:install-done', sessionId: 'mine', requestId: sentId('app:install') }) })
     expect(screen.getByLabelText('Launch app')).toBeEnabled()
     expect(screen.queryByRole('tab', { name: 'Network traffic' })).toBeNull()

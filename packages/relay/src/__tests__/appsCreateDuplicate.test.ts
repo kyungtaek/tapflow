@@ -100,6 +100,38 @@ describe('POST /api/v1/apps — duplicate bundle ID', () => {
     expect(appCount('com.example.cross')).toBe(1)
   })
 
+  it('stores the optional iOS HAR path, checks it on creation and update, and allows clearing it', async () => {
+    const invalid = { bundle_id_key: 'com.invalid.har', name: 'Invalid', platform: 'ios' }
+    for (const ios_har_path of ['/outside.har', '../outside.har', 'Library/../file.har', 'file://log.har',
+      'Library//log.har', 'net\\log.har', 'log.txt', 1, 'a'.repeat(1024) + '.har', 'a\n.har']) {
+      expect((await post(port, { ...invalid, ios_har_path })).status).toBe(400)
+    }
+    expect((await post(port, { ...invalid, platform: 'android', ios_har_path: 'test.har' })).status).toBe(400)
+    const created = await post(port, { ...invalid, platform: 'both', ios_har_path: 'Library/Caches/test.har' })
+    expect(created.status).toBe(201)
+    const url = `http://127.0.0.1:${port}/api/v1/apps`
+    const listed = async () => {
+      const res = await fetch(url, { headers: { cookie: adminCookie() } })
+      expect(res.status).toBe(200)
+      const { items } = await res.json() as { items: { id: number; ios_har_path: string | null }[] }
+      return items.find(app => app.id === created.body.id)?.ios_har_path
+    }
+    const change = (body: object, cookie = adminCookie()) => fetch(`${url}/${created.body.id}`, {
+      method: 'PATCH', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })
+    expect(await listed()).toBe('Library/Caches/test.har')
+    const viewer = Number(getDb().prepare("INSERT INTO users (email, role) VALUES ('har-viewer@example.com', 'Viewer')").run().lastInsertRowid)
+    const viewerCookie = 'tapflow_token=' + signJwt({ userId: viewer, email: 'har-viewer@example.com', role: 'Viewer' })
+    expect((await change({ ios_har_path: 'new.har' }, viewerCookie)).status).toBe(403)
+    expect((await change({ ios_har_path: '../elsewhere.har' })).status).toBe(400)
+    expect((await change({ name: 'New name' })).status).toBe(200)
+    expect(await listed()).toBe('Library/Caches/test.har')
+    expect((await change({ ios_har_path: 'new.har' })).status).toBe(200)
+    expect(await listed()).toBe('new.har')
+    expect((await change({ ios_har_path: null })).status).toBe(200)
+    expect(await listed()).toBeNull()
+  })
+
   it('still creates apps whose bundle IDs differ', async () => {
     expect((await post(port, { name: 'One', bundle_id_key: 'com.example.one', platform: 'ios' })).status).toBe(201)
     expect((await post(port, { name: 'Two', bundle_id_key: 'com.example.two', platform: 'ios' })).status).toBe(201)

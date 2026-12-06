@@ -28,6 +28,11 @@ describe('buttonAvailability', () => {
   })
 
   // The agent writes nothing for these without a HID usage in the chrome and still answers success.
+  it('allows a shake on an iOS simulator without a chrome button', () => {
+    expect(buttonAvailability('ios', 'shake', iosChrome([]))).toBe('available')
+    expect(buttonAvailability('android', 'shake')).toBe('unavailable')
+  })
+
   it('leaves every other iOS button open until the chrome says', () => {
     expect(buttonAvailability('ios', 'lock')).toBe('unknown')
     expect(buttonAvailability('ios', 'action')).toBe('unknown')

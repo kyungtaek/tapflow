@@ -100,6 +100,13 @@ const runResetReport = z.object({ done: runResetItems, failed: runResetItems })
 const sessionId = z.string().min(1)
 const requestId = z.string().min(1)
 
+/** Lexical validation shared by app registration and the agent. The agent also checks the filesystem boundary. */
+export function isInspectionLogPath(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 1024 && value === value.trim() &&
+    /\.har$/i.test(value) && !/[\\:]/.test(value) && !/\p{Cc}/u.test(value) &&
+    value.split('/').every(part => part !== '' && part !== '.' && part !== '..')
+}
+
 const inspectionHeaders = z.record(z.string().min(1).max(256), z.string().max(2048))
   .refine(headers => Object.keys(headers).length <= 64)
 const inspectionEntry = z.object({
@@ -107,6 +114,7 @@ const inspectionEntry = z.object({
   id: z.string().min(1).max(128), startedAt: z.iso.datetime({ offset: true }), method: z.string().min(1).max(32),
   url: z.string().max(8192).regex(/^https?:\/\//i), status: z.number().int().min(100).max(599).optional(),
   durationMs: z.number().nonnegative().optional(), requestHeaders: inspectionHeaders, responseHeaders: inspectionHeaders,
+  requestMimeType: z.string().max(256).optional(), responseMimeType: z.string().max(256).optional(),
   requestBody: z.string().max(32768).optional(), responseBody: z.string().max(32768).optional(),
   error: z.string().max(2048).optional(), truncated: z.boolean().optional(),
 }).strict().refine(entry => new TextEncoder().encode(JSON.stringify(entry)).length <= 96 * 1024)

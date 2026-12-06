@@ -398,17 +398,24 @@ export class SimctlWrapper {
     }
   }
 
+  /** Reads the app's data container from the device registry, without accepting a host path from the app or viewer. */
+  async getAppDataContainer(udid: string, bundleId: string, timeoutMs?: number): Promise<string> {
+    const args = ['get_app_container', udid, bundleId, 'data']
+    const out = timeoutMs === undefined ? await this.runner.exec(...args) : await this.runner.execWithOpts({ timeoutMs }, ...args)
+    const container = out.trim()
+    if (!container.startsWith('/')) {
+      throw new PlatformError(`cannot resolve data container for ${bundleId}: ${container || 'empty simctl output'}`)
+    }
+    return container
+  }
+
   // pm-clear analog for the simulator: wipe the app's data-container contents
   // (Documents / Library / tmp) instead of uninstalling, so the installed
   // binary survives and flow-runner clearState → launchApp keeps working.
   async clearAppData(udid: string, bundleId: string, timeoutMs?: number): Promise<void> {
     const exec = (...args: string[]) => (timeoutMs === undefined ? this.runner.exec(...args) : this.runner.execWithOpts({ timeoutMs }, ...args))
     await exec('terminate', udid, bundleId).catch(() => { /* not running is fine */ })
-    const out = await exec('get_app_container', udid, bundleId, 'data')
-    const container = out.trim()
-    if (!container.startsWith('/')) {
-      throw new PlatformError(`cannot resolve data container for ${bundleId}: ${container || 'empty simctl output'}`)
-    }
+    const container = await this.getAppDataContainer(udid, bundleId, timeoutMs)
     for (const sub of ['Documents', 'Library', 'tmp']) {
       const dir = join(container, sub)
       const entries = await fs.readdir(dir).catch(() => [] as string[])
@@ -632,6 +639,10 @@ export class SimctlWrapper {
   private execBy(deadline: number | undefined, ...args: string[]): Promise<string> {
     if (deadline === undefined) return this.runner.exec(...args)
     return this.runner.execWithOpts({ timeoutMs: Math.max(1, deadline - Date.now()) }, ...args)
+  }
+
+  async shake(udid: string): Promise<void> {
+    await this.runner.execWithOpts({ timeoutMs: 5_000 }, 'notify_post', udid, 'com.apple.UIKit.SimulatorShake')
   }
 
   async rotate(udid: string, orientation: 'portrait' | 'landscapeLeft' | 'landscapeRight' | 'portraitUpsideDown'): Promise<void> {

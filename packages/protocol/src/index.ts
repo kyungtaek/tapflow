@@ -862,6 +862,8 @@ export interface NetworkInspectionEntry {
   durationMs?: number
   requestHeaders: Record<string, string>
   responseHeaders: Record<string, string>
+  requestMimeType?: string
+  responseMimeType?: string
   requestBody?: string
   responseBody?: string
   error?: string
@@ -870,6 +872,8 @@ export interface NetworkInspectionEntry {
 
 export interface NetworkWatch {
   type: 'network:watch'
+  /** HAR file relative to this app's iOS data container, chosen by the relay. */
+  logPath: string
   sessionId: string
   deviceId: string
   bundleId: string
@@ -912,7 +916,7 @@ export interface NetworkEntry {
   watchId: string
   entry: NetworkInspectionEntry
 }
-/** A collector failure always identifies the agent watch. The relay correlates the browser reply
+/** A HAR read failure identifies the agent watch. The relay correlates the browser reply
  *  to its subscribe request instead when the holder has not yet received a watch id. */
 export interface NetworkInspectionErrorToRelay extends SessionScoped {
   type: 'network:inspection-error'

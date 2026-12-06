@@ -139,6 +139,7 @@ export async function getBuilds({
 }
 
 export async function createApp(data: {
+  ios_har_path?: string
   name: string
   bundle_id_key: string
   platform: 'ios' | 'android' | 'both'
@@ -150,6 +151,10 @@ export async function createApp(data: {
     body: JSON.stringify(data),
   })
   if (res.status === 409) return { error: 'App with this bundle ID already exists' }
+  if (res.status === 400) {
+    const body = await res.json().catch(() => null) as { error?: string } | null
+    return { error: body?.error ?? 'Check the app registration fields.' }
+  }
   if (!res.ok) return null
   return res.json()
 }

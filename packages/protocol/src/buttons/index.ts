@@ -42,7 +42,7 @@ export type ButtonAvailability = 'available' | 'unavailable' | 'unknown'
 export function buttonAvailability(platform: string, name: string, chrome?: ChromePayload): ButtonAvailability {
   if (platform === 'android') return (ANDROID_BUTTONS as readonly string[]).includes(name) ? 'available' : 'unavailable'
   if (platform !== 'ios') return 'unknown'
-  if (name === 'home') return 'available'
+  if (name === 'home' || name === 'shake') return 'available'
   if (IOS_NEVER.has(name)) return 'unavailable'
   if (chrome === undefined) return 'unknown'
   const chromeName = IOS_BUTTON_ALIASES[name] ?? name
