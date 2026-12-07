@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Manual QA viewers can zoom the device display from 50% to 200%. The iOS app logs and network traffic panel can collapse while an active capture continues.
+
 - iOS QA sessions can read a HAR file written by the selected app. Configure its container-relative path in App Center and enable network inspection in Settings. The resizable network panel supports filters and HAR export. The iOS toolbar can shake the active simulator, and holding the device screen sends a long press.
 
 - **Maestro flows can be converted into tapflow flows.** `tapflow flow import --from maestro .maestro/` writes each Maestro flow to `.tapflow/flows`, with `runFlow` subflows and fixed-count `repeat`s inlined and `${NAME}` values filled in. Typed text that is a whole `${NAME}` becomes a secret, so a password typed that way is never written down; text written out in the flow is converted as it is. Every flow gets a report in `.tapflow/import/` that lists what converted, what was left out because tapflow already does it, and every gap, such as `takeScreenshot`, a conditional `runFlow` or an `optional` tap, with its file and line. A flow with a gap is not written at all, so a converted flow never passes without an assertion it lost. Selectors are converted to match no more than Maestro's did: text matches the whole label exactly, and `index` and negative assertions that could pass falsely are gaps. Nothing runs during the import and no relay is needed.

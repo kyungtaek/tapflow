@@ -89,6 +89,18 @@ describe('IOSViewer — the pointer\'s touch marks', () => {
     expect(discs()).toBe(1)
   })
 
+  it('changes the device display scale without scaling the shake button', () => {
+    const { container } = renderViewer()
+    const picker = screen.getByRole('combobox', { name: 'Display zoom' })
+    const device = container.querySelector('canvas[style*="cursor: none"]')!
+    for (const percent of [150, 50, 100]) {
+      fireEvent.change(picker, { target: { value: String(percent) } })
+      const scaled = device.closest<HTMLElement>('[style*="zoom"]')!
+      expect(scaled.style.zoom).toBe(String(percent / 100))
+      expect(scaled.contains(screen.getByRole('button', { name: 'Shake device' }))).toBe(false)
+    }
+  })
+
   it('sends a shake to this session from the Device controls', () => {
     const { send } = renderViewer()
     fireEvent.click(screen.getByRole('button', { name: 'Shake device' }))

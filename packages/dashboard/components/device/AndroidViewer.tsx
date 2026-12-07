@@ -13,6 +13,7 @@ import { SimulatorToolbar } from './shared/SimulatorToolbar';
 import { useNetworkControl } from '@/hooks/useNetworkControl';
 import type { NetworkMessageHandler } from '@/hooks/useNetworkControl';
 import { handleDeviceFocusShortcut } from '@/lib/deviceFocusShortcut';
+import { SimulatorDisplay } from './shared/SimulatorDisplay';
 import { SimulatorInfoCard } from './shared/SimulatorInfoCard';
 import type { AppLogFeed } from '@/lib/appLogs';
 import { DeepLinkDialog } from './DeepLinkDialog';
@@ -592,27 +593,29 @@ export function AndroidViewer({
       />
 
       <div className="flex items-start gap-8">
-        <AndroidDeviceScreen
-          screen={screen}
-          deviceReady={deviceReady}
-          posturePending={posturePending}
-          surfaceHandlers={{
-            onPointerDown: handlePointerDown,
-            onPointerMove: handlePointerMove,
-            onPointerUp: handlePointerUp,
-            onPointerCancel: handlePointerCancel,
-            onPointerLeave: handlePointerLeave,
-          }}
-          // The pointer's marks are in the screen Android draws, and the overlay is the box the picture sits in. Body mode
-          // turns the picture back by its correction; portrait content held landscape is turned a quarter by CSS inside
-          // a landscape box, undone here as `androidToNorm` does it (portrait x = yv, y = 1 − xv). Missing that, a point
-          // at the box's top right was drawn at its top left (review).
-          overlay={<TouchMarksLayer tone="person" store={pointerMarks.store} place={(x, y) => {
-            if (needsCSSRotation) return { left: 1 - y, top: x }
-            const p = turnPoint({ x, y }, ((360 - screenTurn) % 360) as Turn)
-            return { left: p.x, top: p.y }
-          }} />}
-        />
+        <SimulatorDisplay>
+          <AndroidDeviceScreen
+            screen={screen}
+            deviceReady={deviceReady}
+            posturePending={posturePending}
+            surfaceHandlers={{
+              onPointerDown: handlePointerDown,
+              onPointerMove: handlePointerMove,
+              onPointerUp: handlePointerUp,
+              onPointerCancel: handlePointerCancel,
+              onPointerLeave: handlePointerLeave,
+            }}
+            // The pointer's marks are in the screen Android draws, and the overlay is the box the picture sits in. Body mode
+            // turns the picture back by its correction; portrait content held landscape is turned a quarter by CSS inside
+            // a landscape box, undone here as `androidToNorm` does it (portrait x = yv, y = 1 − xv). Missing that, a point
+            // at the box's top right was drawn at its top left (review).
+            overlay={<TouchMarksLayer tone="person" store={pointerMarks.store} place={(x, y) => {
+              if (needsCSSRotation) return { left: 1 - y, top: x }
+              const p = turnPoint({ x, y }, ((360 - screenTurn) % 360) as Turn)
+              return { left: p.x, top: p.y }
+            }} />}
+          />
+        </SimulatorDisplay>
 
         <SimulatorInfoCard
           joined={joined} fps={fps}

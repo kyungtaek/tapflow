@@ -10,6 +10,7 @@ import { SimulatorToolbar } from './shared/SimulatorToolbar';
 import { useNetworkControl } from '@/hooks/useNetworkControl';
 import type { NetworkMessageHandler } from '@/hooks/useNetworkControl';
 import { handleDeviceFocusShortcut } from '@/lib/deviceFocusShortcut';
+import { SimulatorDisplay } from './shared/SimulatorDisplay';
 import { SimulatorInfoCard } from './shared/SimulatorInfoCard';
 import type { AppLogFeed } from '@/lib/appLogs';
 import { DeepLinkDialog } from './DeepLinkDialog';
@@ -675,25 +676,27 @@ export function IOSViewer({
       />
 
       <div className="flex items-start gap-8">
-        <IOSDeviceScreen
-          screen={screen}
-          chrome={chrome}
-          formFactor={formFactor}
-          turn={shownTurn}
-          folding={posture.folding}
-          joined={joined}
-          fps={fps}
-          containerHandlers={{
-            onPointerDown: handlePointerDown,
-            onPointerMove: handlePointerMove,
-            onPointerUp: finishPointer,
-            onPointerCancel: finishPointer,
-            onPointerLeave: handlePointerLeave,
-          }}
-          buttons={{ hovered: hoveredButton, flashed: flashedButton, onHoverChange: setHoveredButton, onPress: pressFrameButton }}
-          // The pointer's marks, in the device's own (possibly turned) space, where the screen sits in the frame.
-          overlay={<TouchMarksLayer tone="person" store={pointerMarks.store} place={placeOnIosFrame({ screenPctLeft, screenPctTop, screenPctW, screenPctH })} />}
-        />
+        <SimulatorDisplay>
+          <IOSDeviceScreen
+            screen={screen}
+            chrome={chrome}
+            formFactor={formFactor}
+            turn={shownTurn}
+            folding={posture.folding}
+            joined={joined}
+            fps={fps}
+            containerHandlers={{
+              onPointerDown: handlePointerDown,
+              onPointerMove: handlePointerMove,
+              onPointerUp: finishPointer,
+              onPointerCancel: finishPointer,
+              onPointerLeave: handlePointerLeave,
+            }}
+            buttons={{ hovered: hoveredButton, flashed: flashedButton, onHoverChange: setHoveredButton, onPress: pressFrameButton }}
+            // The pointer's marks, in the device's own (possibly turned) space, where the screen sits in the frame.
+            overlay={<TouchMarksLayer tone="person" store={pointerMarks.store} place={placeOnIosFrame({ screenPctLeft, screenPctTop, screenPctW, screenPctH })} />}
+          />
+        </SimulatorDisplay>
 
         <SimulatorInfoCard
           joined={joined} fps={fps}

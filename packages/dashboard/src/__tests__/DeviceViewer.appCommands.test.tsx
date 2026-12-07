@@ -90,6 +90,14 @@ describe('DeviceViewer only acts on app-command replies it asked for', () => {
     await user.click(within(panel).getByRole('tab', { name: 'Network traffic' }))
     const requestId = sentId('network:subscribe')
     await user.click(screen.getByRole('tab', { name: 'App logs' }))
+    const disclosure = within(panel).getByRole('button', { name: 'App logs and network traffic' })
+    await user.click(disclosure)
+    const focus = within(panel).getByRole('button', { name: /Focus device keyboard/ })
+    await user.keyboard('{F6}')
+    expect(focus).toHaveAttribute('aria-pressed', 'true')
+    await user.keyboard('{F6}')
+    expect(focus).toHaveAttribute('aria-pressed', 'false')
+    expect(focus).toHaveFocus()
     act(() => {
       deliver!({ type: 'network:started', sessionId: 'mine', requestId, watchId: 'current' })
       deliver!({ type: 'network:entry', sessionId: 'mine', watchId: 'current', entry: {
@@ -97,6 +105,7 @@ describe('DeviceViewer only acts on app-command replies it asked for', () => {
         requestHeaders: {}, responseHeaders: {}, status: 200, responseBody: 'from the simulator',
       } })
     })
+    await user.click(disclosure)
     await user.click(screen.getByRole('tab', { name: 'Network traffic' }))
     const row = await screen.findByRole('button', { name: /example.test/ })
     act(() => row.click())

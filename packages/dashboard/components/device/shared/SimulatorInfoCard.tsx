@@ -1,7 +1,7 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { ScanLine } from 'lucide-react';
+import { useId, useMemo, useState } from 'react';
+import { ChevronRight, ScanLine } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { performanceMode } from '@/lib/decoders/pickDecoder';
@@ -75,6 +75,8 @@ function getStatusText(props: SimulatorInfoCardProps): string | null {
 
 export function SimulatorInfoCard(props: SimulatorInfoCardProps) {
   const { joined, fps, keyboardActive } = props;
+  const [toolsOpen, setToolsOpen] = useState(true);
+  const toolsId = useId();
   const statusText = getStatusText(props);
   // fps is intentionally low when screen is static (idle keep-alive ~10fps).
   // Use "active/idle" framing instead of red/green to avoid false alarm.
@@ -211,7 +213,20 @@ export function SimulatorInfoCard(props: SimulatorInfoCardProps) {
       {/* Below the status line and outside it: that region announces each sentence, and a log would be read out line
           by line. No handler ref, no viewer (a caller with no log feed). */}
       {props.networkInspector
-        ? <SimulatorToolTabs network={props.networkInspector} logs={appLogs} />
+        ? <>
+            <button type="button" aria-expanded={toolsOpen} aria-controls={toolsId}
+              className="flex items-center gap-1 rounded text-left text-sm font-medium hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={event => {
+                event.currentTarget.focus();
+                setToolsOpen(!toolsOpen);
+              }}>
+              <ChevronRight aria-hidden="true" className={cn('size-4', toolsOpen && 'rotate-90')} />
+              App logs and network traffic
+            </button>
+            <div id={toolsId} hidden={!toolsOpen}>
+              <SimulatorToolTabs network={props.networkInspector} logs={appLogs} />
+            </div>
+          </>
         : appLogs}
 
       {props.servicesOff && (
@@ -227,7 +242,7 @@ export function SimulatorInfoCard(props: SimulatorInfoCardProps) {
     </>
   );
   return props.networkInspector
-    ? <ResizableSimulatorTools>{content}</ResizableSimulatorTools>
+    ? <ResizableSimulatorTools expanded={toolsOpen}>{content}</ResizableSimulatorTools>
     : <div className="w-[300px] shrink-0 mt-3 rounded-xl border bg-background p-3.5 flex flex-col gap-3">{content}</div>;
 }
 
