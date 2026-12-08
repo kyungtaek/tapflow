@@ -1,8 +1,8 @@
 # tapflow
 
-> tapflow is an open-source, self-hosted tool that lets your entire team — PO, PM, designers, backend engineers, and QA — run iOS simulators and Android emulators directly in the browser. No IDE, no device setup, no data leaving your network.
+> tapflow is an open-source, self-hosted tool that lets your entire team — PO, PM, designers, backend engineers, and QA — run iOS simulators and Android emulators directly in the browser. No IDE, no device setup, no cloud service.
 >
-> It is a self-hosted, open-source alternative to cloud testing services like Appetize and BrowserStack App Live. Unlike those services, tapflow runs on Macs your team already owns, so your app binaries and test data never leave your network.
+> It is a self-hosted, open-source alternative to cloud testing services like Appetize and BrowserStack App Live. Unlike those services, tapflow runs on Macs your team already owns, so your app builds and test data stay on machines you run.
 >
 > Architecture: a Mac Agent connects outbound to a Relay server; team members open the dashboard in any browser and interact with the simulator in real time. The Relay also exposes a REST API and an MCP server for LLM-based automation.
 >
@@ -19,7 +19,7 @@
 
 ## Get started
 
-- [Introduction](https://www.tapflow.dev/get-started/introduction): What tapflow is, who does what (an operator sets up a Mac; teammates only open a browser), the key concepts (relay, agent, dashboard, App Center, build, QA Session, roles), architecture diagrams, and the three ways to use tapflow (Manual QA, AI Agent QA and Automation QA).
+- [Introduction](https://www.tapflow.dev/get-started/introduction): What tapflow is, who does what (an operator sets up the relay and a Mac; teammates need only a browser, plus Tailscale if the team uses it), the key concepts (relay, agent, dashboard, App Center, build, QA Session, roles), architecture diagrams, and the three ways to use tapflow (Manual QA, AI Agent QA and Automation QA).
 - [Quick Start](https://www.tapflow.dev/get-started/quick-start): Operator tutorial from install to the first tap: prerequisites, tapflow setup, optional tapflow init, tapflow start and its banner, the admin account, uploading your build, Start QA, picking a Mac and device, Launch app, and inviting a teammate with the dashboard's LAN address.
 - [For teammates](https://www.tapflow.dev/get-started/teammates): For a teammate who received an invite link: accept it, save the dashboard address, pick a build in App Center, start a QA Session, leave comments, what each role (Viewer / QA / Developer / Admin) may do, and profile settings.
 
@@ -84,23 +84,23 @@
 
 ## Reference
 
-- [CLI Reference](https://www.tapflow.dev/reference/cli): Every command with a section on that page — doctor, setup, init, admin init, start, relay start, agent start, devices, boot, reset, status, logs, flow run (every option with its default), flow import, token set, token status, migrate, migrate data-dir, migrate net-filter. How to write flows, and what `flow run`'s exit codes mean, is in Flow Reference.
-- [Configuration](https://www.tapflow.dev/reference/configuration): tapflow.config.json schema and environment variable overrides (JWT_SECRET, TAPFLOW_PORT, TAPFLOW_DATA_DIR, SMTP_*, etc.).
-- [REST API](https://www.tapflow.dev/reference/api): Full REST API reference — Auth, Invitations, Password reset, Apps, Builds, Comments, Team, Tokens, Profile, Settings, Recordings, Agents, Logs. Base path: /api/v1/.
+- [CLI Reference](https://www.tapflow.dev/reference/cli): Every command with a section on that page — doctor, setup, init, admin init, start, relay start, agent start, devices, boot, reset, status, logs, flow run (every option with its default), flow import, token set, token status, migrate, migrate data-dir, migrate net-filter, with exit codes and which relay address each command uses. How to write flows, and what `flow run`'s exit codes mean, is in Flow Reference.
+- [Configuration](https://www.tapflow.dev/reference/configuration): Every tapflow.config.json key and the environment variables the relay, the commands and the agent read (JWT_SECRET, TAPFLOW_PORT, TAPFLOW_DATA_DIR, SMTP_*, streaming, Lean mode, etc.), which ones cannot come from the data directory's .env, and the first Admin account in a Docker container.
+- [REST API](https://www.tapflow.dev/reference/api): Full REST API reference — authentication and PAT scopes, roles, field formats and errors, then Auth, Invitations, Password reset, Apps, Builds, Webhooks, Comments, Team, Tokens, Profile, Settings, Recordings, Runs, Flow run videos, Agents, Device settings, Sessions, Flow Capture, Relay, Logs. Base path: /api/v1/.
 - [Keyboard shortcuts](https://www.tapflow.dev/reference/keyboard-shortcuts): Every dashboard shortcut: QA Session actions (deep link, screenshot, recording, rotate, Home, software keyboard, pinch, clipboard), typing on the device, the sidebar, and the Mac Resources charts.
-- [Security & Privacy](https://www.tapflow.dev/reference/security): How tapflow keeps data on-prem — build files, device streams, and session recordings never leave your network. LAN-first architecture, PAT-based authentication with scopes, and TLS via reverse proxy.
-- [Performance & Latency](https://www.tapflow.dev/reference/performance): What tapflow streaming actually measures — bandwidth, decode latency on the WASM (tinyh264) path over a real LAN, the glass-to-glass estimate against the ~100 ms direct-manipulation budget, known limitations, and how to reproduce the numbers.
-- [Sustainability](https://www.tapflow.dev/reference/sustainability): Why reusing Macs a team already owns lowers the hardware footprint of mobile QA — embodied carbon, the SCI standard, what we measured, and the limits of the claim.
+- [Security & Privacy](https://www.tapflow.dev/reference/security): Where tapflow stores your builds, streams and records, which features send data off the relay host, which connections are encrypted, how tokens and roles limit access, how long data is kept, and how to report a vulnerability.
+- [Performance & Latency](https://www.tapflow.dev/reference/performance): What tapflow's streaming measurements cover and under which conditions: the two latency metrics, bandwidth, decode latency over a real LAN, what has not been measured, known limitations, and how to reproduce the numbers.
+- [Sustainability](https://www.tapflow.dev/reference/sustainability): How running QA on Macs a team already owns avoids manufacturing new hardware: the self-certified SCI score and what it counts, the annual comparison with physical test devices, which inputs were measured or assumed, and the limits of the claim.
 
 ## Troubleshooting
 
-- [Troubleshooting](https://www.tapflow.dev/troubleshooting): Fixes for tapflow problems, grouped by area — install and agents, iOS simulator, Android emulator, builds, streaming, and sign-in — and how to read the relay's logs.
-- [Install & Agents](https://www.tapflow.dev/troubleshooting/install-and-agents): An agent that will not start or connect, `tapflow doctor` failures, and a relay that uses a configuration you did not expect.
-- [iOS Simulator](https://www.tapflow.dev/troubleshooting/ios-simulator): `spawn unknown error`, the CoreSimulator service version mismatch, a simulator that cannot be located on disk, and Korean input on iOS 17 and earlier.
-- [Android Emulator](https://www.tapflow.dev/troubleshooting/android-emulator): An emulator stream that does not start, colors that look less saturated than the emulator window, and an emulator that slows down when the Mac is unattended.
-- [Builds & Uploads](https://www.tapflow.dev/troubleshooting/builds): iOS upload errors (.ipa vs .app.zip), INSTALL_FAILED_NO_MATCHING_ABIS on Apple Silicon, and an APK that shows as Unversioned or merges into the wrong app.
-- [Stream & Sessions](https://www.tapflow.dev/troubleshooting/streaming): A stream that lags or stutters — Wi-Fi (AWDL), host load, display sleep, low resolution on a LAN — and a session that ends by itself.
-- [Sign-in & Accounts](https://www.tapflow.dev/troubleshooting/accounts): `tapflow admin init` reporting Already initialized, and an invitation or password reset link that has expired.
+- [Troubleshooting](https://www.tapflow.dev/troubleshooting): Find a tapflow problem by what you see and go to its fix: agents and the Mac, devices, builds, the stream and sessions, and sign-in. Also how to check a Mac with tapflow doctor and read the relay's logs.
+- [Install & Agents](https://www.tapflow.dev/troubleshooting/install-and-agents): An agent that stops at start or will not connect to the relay, tapflow doctor failures and what each line asks you to do, and a relay that uses a configuration or database you did not expect.
+- [iOS Simulator](https://www.tapflow.dev/troubleshooting/ios-simulator): An iOS simulator that fails with spawn unknown error on an Intel Mac, the CoreSimulator service version mismatch after an Xcode update, a simulator that cannot be located on disk, and Korean input that splits on iOS 17 and earlier.
+- [Android Emulator](https://www.tapflow.dev/troubleshooting/android-emulator): An emulator stream that does not start or stops, colors that look less saturated than in the emulator window, and an emulator that slows down when nobody is at the Mac.
+- [Builds & Uploads](https://www.tapflow.dev/troubleshooting/builds): Why the relay refused an upload and what to change, an iOS build that uploads but does not open, an app that fails to install with INSTALL_FAILED_NO_MATCHING_ABIS, and an APK that shows as Unversioned.
+- [Stream & Sessions](https://www.tapflow.dev/troubleshooting/streaming): A stream that lags, stutters or looks blurry (Wi-Fi and AWDL, a busy Mac, display sleep, the resolution cap without HTTPS) and a session that ends by itself or cannot start.
+- [Sign-in & Accounts](https://www.tapflow.dev/troubleshooting/accounts): tapflow admin init reporting Already initialized, a sign-in that fails or is locked, an invitation or password reset link that has expired or is refused, being signed out after an upgrade, tokens that stopped working, and accounts that differ only in letter case.
 
 ## Contributing
 
