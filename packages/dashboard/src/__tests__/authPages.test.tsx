@@ -136,6 +136,16 @@ describe('Invite', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/v1/invitations/verify?token=abc')
   })
 
+  it('prefills the optional invitation nickname and lets the recipient change it', async () => {
+    fetchMock.mockResolvedValue(json({ role: 'QA', displayName: '홍길동' }))
+    renderAt('/invite?token=abc', '/invite', <Invite />)
+    const input = await screen.findByLabelText(/nickname/i)
+    expect(input).toHaveValue('홍길동')
+    await userEvent.clear(input)
+    await userEvent.type(input, 'My name')
+    expect(input).toHaveValue('My name')
+  })
+
   it('says the link is invalid when the relay refuses the token', async () => {
     fetchMock.mockResolvedValue(json({ error: 'expired' }, 410))
     renderAt('/invite?token=abc', '/invite', <Invite />)

@@ -80,3 +80,24 @@ export function liveHeadFor(sessions: SessionInfo[], agentName: string, now: num
     mem: percent((newest.memUsedMB / newest.memTotalMB) * 100),
   }
 }
+
+/** Current aggregate readings for one Mac, not historical points. Disk is a host value,
+ * so use the newest fresh sample across its agents instead of adding capacities. */
+export function currentHostMetrics(sessions: SessionInfo[], agentName: string, now: number) {
+  const entries = sessions.filter((s) => s.agentName === agentName)
+  const activeSessionCount = entries.length > 0 && entries.every((s) => s.activeSessionCount !== undefined)
+    ? entries.reduce((sum, s) => sum + (s.activeSessionCount ?? 0), 0)
+    : null
+  let disk: { available: number; total: number; reportedAt: number } | null = null
+  for (const entry of entries) {
+    const resources = entry.resources
+    if (!resources || now - resources.reportedAt > RESOURCE_STALE_MS) continue
+    const { diskAvailableBytes: available, diskTotalBytes: total } = resources
+    if (available === undefined || total === undefined || !Number.isFinite(available) ||
+      !Number.isFinite(total) || available < 0 || total <= 0 || available > total) continue
+    if (disk === null || resources.reportedAt > disk.reportedAt) {
+      disk = { available, total, reportedAt: resources.reportedAt }
+    }
+  }
+  return { activeSessionCount, disk }
+}

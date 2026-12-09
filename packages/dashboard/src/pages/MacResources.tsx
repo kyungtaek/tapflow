@@ -25,6 +25,7 @@ import {
   flowIntervalMs,
   formatTick,
   liveHeadFor,
+  currentHostMetrics,
   localTicks,
   roundPercent,
   type Range,
@@ -155,6 +156,8 @@ export function MacResources() {
     mem: roundPercent(p.mem_percent),
   }))
   const head = selectedAgent ? liveHeadFor(sessions, selectedAgent, now) : null
+  const current = currentHostMetrics(connected ? sessions : [], selectedAgent ?? '', now)
+  const gb = (bytes: number) => `${Number((bytes / 1_000_000_000).toFixed(1))} GB`
 
   return (
     <div className="flex h-full min-h-0">
@@ -217,6 +220,21 @@ export function MacResources() {
                 </TabsList>
               </Tabs>
             </div>
+
+            <dl aria-label="Current host resources" className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="rounded-md border p-4">
+                <dt className="text-sm text-muted-foreground">Disk available</dt>
+                <dd className="mt-1 text-xl font-semibold tabular-nums">
+                  {current.disk ? `${gb(current.disk.available)} / ${gb(current.disk.total)}` : '—'}
+                </dd>
+                <dd className="text-xs text-muted-foreground">Agent storage volume</dd>
+              </div>
+              <div className="rounded-md border p-4">
+                <dt className="text-sm text-muted-foreground">Active sessions</dt>
+                <dd className="mt-1 text-xl font-semibold tabular-nums">{current.activeSessionCount ?? '—'}</dd>
+                <dd className="text-xs text-muted-foreground">Live connected sessions on this Mac</dd>
+              </div>
+            </dl>
 
             {loading ? (
               <div className="flex flex-col gap-6">

@@ -481,6 +481,25 @@ describe('SessionManager', () => {
       expect(sm.list('asker', () => true, IDLE_MAC)[0].capabilities).toEqual([])
     })
 
+    it('counts only live held sessions regardless of who asks, including their own session', () => {
+      const sm = new SessionManager()
+      const [one, two, three, four] = sm.create(mockSocket(), [
+        { id: 'd1', name: 'X', platform: 'ios', status: 'shutdown' },
+        { id: 'd2', name: 'Y', platform: 'ios', status: 'booted' },
+        { id: 'd3', name: 'Z', platform: 'ios', status: 'booted' },
+        { id: 'd4', name: 'W', platform: 'ios', status: 'booted' },
+      ], 'MyMac')
+      const live = mockSocket(), closing = mockSocket(), dead = mockSocket()
+      sm.join(one!, live, asClient('tab-a'), () => true)
+      sm.join(two!, closing, asClient('tab-b'), () => true)
+      sm.join(three!, dead, asClient('tab-c'), () => true)
+      Object.defineProperty(closing, 'readyState', { value: 2 })
+      expect(sm.list('tab-a', (ws) => ws !== dead, IDLE_MAC)[0].activeSessionCount).toBe(1)
+      expect(sm.list('tab-z', (ws) => ws !== dead, IDLE_MAC)[0].activeSessionCount).toBe(1)
+      expect(sm.get(four!)?.owner).toBeNull()
+      expect(sm.list('tab-z', () => true, IDLE_MAC)[0].activeSessionCount).toBe(2)
+    })
+
     it('is busy for someone else, and not for the holder', () => {
       // `busy` used to be `browserSocket !== null` — "someone holds it", which is a different question
       // from "you cannot have it". `QASession` renders `disabled={isBusy}`, so a tester whose socket

@@ -35,13 +35,6 @@ export function Invite() {
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null)
   const avatarRef = useRef<HTMLInputElement>(null)
 
-  const { register, handleSubmit, control, setError, formState: { errors, isSubmitting, submitCount } } = useForm<FormData>({
-    shouldFocusError: false, // FormErrorCount focuses, once the field is described (#824)
-    resolver: zodResolver(schema),
-    defaultValues: { displayName: '', avatar: null },
-  })
-  const displayName = useWatch({ control, name: 'displayName' }) ?? ''
-
   // Derived rather than set from an effect: with no token the page is invalid on its first render,
   // not after a blank one. Checked once per visit — refetched on focus, a token accepted in another
   // tab would take this form away mid-way.
@@ -54,6 +47,15 @@ export function Invite() {
   })
   const status = !token || verify.isError ? 'invalid' : verify.isPending ? 'loading' : 'valid'
   const inviteRole = verify.data?.role ?? ''
+
+  const { register, handleSubmit, control, setError, formState: { errors, isSubmitting, submitCount } } = useForm<FormData>({
+    shouldFocusError: false, // FormErrorCount focuses, once the field is described (#824)
+    resolver: zodResolver(schema),
+    defaultValues: { displayName: '', avatar: null },
+    values: { displayName: verify.data?.displayName ?? '', avatar: null, password: '', confirm: '' },
+    resetOptions: { keepDirtyValues: true },
+  })
+  const displayName = useWatch({ control, name: 'displayName' }) ?? ''
 
   async function onSubmit(data: FormData) {
     try {

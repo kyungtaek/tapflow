@@ -7074,16 +7074,17 @@ describe('IOSAgent', () => {
   // The two memory reads run off the event loop now (they held it 4 ms in a built agent and ~200 ms under tsx,
   // every 5 s), so a sample can land after its socket closed, or while the next tick is due.
   describe('resource reports (agent:resources)', () => {
-    type Sampler = { getMemoryUsage: () => Promise<{ memUsedMB: number; memTotalMB: number }>; getMemoryPressure: () => Promise<undefined> }
+    type Sampler = { getMemoryUsage: () => Promise<{ memUsedMB: number; memTotalMB: number }>; getMemoryPressure: () => Promise<undefined>; getDiskUsage: () => Promise<{ diskAvailableBytes: number; diskTotalBytes: number }> }
     type Internals = { resources: Sampler; reportResources: () => Promise<void>; sendOn: (ws: unknown, msg: { type: string }) => void }
     function holdSamples(agent: IOSAgent) {
       const internals = agent as unknown as Internals
       const releases: Array<() => void> = []
       internals.resources.getMemoryUsage = () => new Promise((r) => { releases.push(() => r({ memUsedMB: 1, memTotalMB: 2 })) })
       internals.resources.getMemoryPressure = () => Promise.resolve(undefined)
+      internals.resources.getDiskUsage = () => Promise.resolve({ diskAvailableBytes: 100, diskTotalBytes: 200 })
       const sendOn = vi.spyOn(internals, 'sendOn')
       const reports = () => sendOn.mock.calls.filter(([, msg]) => msg.type === 'agent:resources').length
-      return { internals, releases, reports }
+      return { internals, releases, reports, sendOn }
     }
 
     it('sends nothing for a sample that lands after its socket closed', async () => {
@@ -7099,11 +7100,12 @@ describe('IOSAgent', () => {
 
     it('sends a sample that lands while its socket is open', async () => {
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl())
-      const { releases, reports } = holdSamples(agent)
+      const { releases, reports, sendOn } = holdSamples(agent)
       await agent.connect(`ws://localhost:${port}`)
       await vi.waitFor(() => expect(releases).toHaveLength(1))
       releases[0]()
       await vi.waitFor(() => expect(reports()).toBe(1))
+      expect(sendOn.mock.calls.find(([, msg]) => msg.type === 'agent:resources')?.[1]).toMatchObject({ resources: { diskAvailableBytes: 100, diskTotalBytes: 200 } })
       agent.disconnect()
     })
 

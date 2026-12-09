@@ -41,6 +41,29 @@ afterAll(() => fs.rmSync(dir, { recursive: true, force: true }))
 describe('createResourceSampler', () => {
   afterEach(() => vi.restoreAllMocks())
 
+  describe('getDiskUsage', () => {
+    it('reports capacity and blocks available to the agent rather than reserved free blocks', async () => {
+      const statfs = vi.spyOn(fs.promises, 'statfs').mockResolvedValue({
+        type: 0, bsize: 4096, blocks: 100, bfree: 30, bavail: 25, files: 0, ffree: 0,
+      })
+      expect(await createResourceSampler().getDiskUsage()).toEqual({
+        diskAvailableBytes: 25 * 4096, diskTotalBytes: 100 * 4096,
+      })
+      expect(statfs).toHaveBeenCalledWith(os.homedir())
+    })
+
+    it('keeps a genuinely full volume distinct from a failed reading', async () => {
+      const statfs = vi.spyOn(fs.promises, 'statfs').mockResolvedValue({
+        type: 0, bsize: 4096, blocks: 100, bfree: 1, bavail: 0, files: 0, ffree: 0,
+      })
+      expect(await createResourceSampler().getDiskUsage()).toEqual({
+        diskAvailableBytes: 0, diskTotalBytes: 100 * 4096,
+      })
+      statfs.mockRejectedValue(new Error('statfs failed'))
+      expect(await createResourceSampler().getDiskUsage()).toBeUndefined()
+    })
+  })
+
   describe('getCpuPercent', () => {
     it('첫 호출은 0을 반환한다 (baseline 수집 단계)', () => {
       const { getCpuPercent } = createResourceSampler()

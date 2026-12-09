@@ -19,12 +19,12 @@ export function handleVerify(req: http.IncomingMessage, res: http.ServerResponse
 
   const db = getDb()
   const inv = db.prepare(`
-    SELECT role FROM invitations
+    SELECT role, display_name FROM invitations
     WHERE token = ? AND used_at IS NULL AND datetime(expires_at) > datetime('now')
-  `).get(token) as { role: string } | undefined
+  `).get(token) as { role: string; display_name: string | null } | undefined
 
   if (!inv) return json(res, 410, { error: 'Invitation expired or not found' })
-  json(res, 200, { role: inv.role })
+  json(res, 200, { role: inv.role, ...(inv.display_name === null ? {} : { displayName: inv.display_name }) })
 }
 
 export function handleAccept(
@@ -77,14 +77,14 @@ export function handleAccept(
 
     const db = getDb()
     const inv = db.prepare(`
-      SELECT id, email, role FROM invitations
+      SELECT id, email, role, display_name FROM invitations
       WHERE token = ? AND used_at IS NULL AND datetime(expires_at) > datetime('now')
-    `).get(token) as { id: number; email: string | null; role: string } | undefined
+    `).get(token) as { id: number; email: string | null; role: string; display_name: string | null } | undefined
 
     if (!inv) return json(res, 410, { error: 'Invitation expired or not found' })
 
     const passwordHash = makePasswordHash(password)
-    const displayName = fields.display_name?.trim() || (inv.email?.split('@')[0] ?? 'User')
+    const displayName = fields.display_name?.trim() || inv.display_name || (inv.email?.split('@')[0] ?? 'User')
 
     // An invitation creates an account; it never changes one. Accepting for an address that already
     // has an account used to overwrite that account's password, role and name — an invite link worked

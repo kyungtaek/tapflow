@@ -363,7 +363,7 @@ describe('AndroidAgent', () => {
   // every 5 s), so a sample can land after the socket it was taken for closed.
   describe('resource reports (agent:resources)', () => {
     type Internals = {
-      resources: { getMemoryUsage: () => Promise<{ memUsedMB: number; memTotalMB: number }>; getMemoryPressure: () => Promise<undefined> }
+      resources: { getMemoryUsage: () => Promise<{ memUsedMB: number; memTotalMB: number }>; getMemoryPressure: () => Promise<undefined>; getDiskUsage: () => Promise<{ diskAvailableBytes: number; diskTotalBytes: number }> }
       reportResources: () => Promise<void>
       sendOn: (ws: unknown, msg: { type: string }) => void
     }
@@ -372,8 +372,9 @@ describe('AndroidAgent', () => {
       const releases: Array<() => void> = []
       internals.resources.getMemoryUsage = () => new Promise((r) => { releases.push(() => r({ memUsedMB: 1, memTotalMB: 2 })) })
       internals.resources.getMemoryPressure = () => Promise.resolve(undefined)
+      internals.resources.getDiskUsage = () => Promise.resolve({ diskAvailableBytes: 100, diskTotalBytes: 200 })
       const sendOn = vi.spyOn(internals, 'sendOn')
-      return { internals, releases, reports: () => sendOn.mock.calls.filter(([, msg]) => msg.type === 'agent:resources').length }
+      return { internals, releases, sendOn, reports: () => sendOn.mock.calls.filter(([, msg]) => msg.type === 'agent:resources').length }
     }
 
     it('takes one sample at a time', async () => {
@@ -404,6 +405,7 @@ describe('AndroidAgent', () => {
       await vi.waitFor(() => expect(open.releases).toHaveLength(1))
       open.releases[0]()
       await vi.waitFor(() => expect(open.reports()).toBe(1))
+      expect(open.sendOn.mock.calls.find(([, msg]) => msg.type === 'agent:resources')?.[1]).toMatchObject({ resources: { diskAvailableBytes: 100, diskTotalBytes: 200 } })
       live.disconnect()
     })
   })

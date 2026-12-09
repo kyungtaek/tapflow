@@ -66,10 +66,10 @@ function request(port: number, method: string, pathname: string, payload?: unkno
   })
 }
 
-function acceptInvite(port: number, token: string): Promise<Res> {
+function acceptInvite(port: number, token: string, displayName?: string): Promise<Res> {
   const boundary = 'team-accounts'
   const body = Buffer.from(
-    [['token', token], ['password', 'password123']]
+    [['token', token], ['password', 'password123'], ...(displayName === undefined ? [] : [['display_name', displayName]])]
       .map(([k, v]) => `--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`).join('') + `--${boundary}--\r\n`,
   )
   return new Promise((resolve, reject) => {
@@ -148,6 +148,37 @@ describe('team accounts', () => {
       expect(r.status).toBe(201)
       expect(getDb().prepare('SELECT email FROM invitations').get()).toEqual({ email: 'bob@test.local' })
       expect(vi.mocked(sendMail).mock.calls[0]?.[0]).toBe('bob@test.local')
+    })
+
+    it('preserves the invitation nickname, uses it on acceptance, and returns it to the invited browser', async () => {
+      const invited = await request(port, 'POST', '/api/v1/team/invite', { email: 'new@test.local', role: 'QA', displayName: ' 홍길동 ' }, admin())
+      expect(invited.status).toBe(201)
+      const token = invited.body.token as string
+      const verified = await request(port, 'GET', '/api/v1/invitations/verify?token=' + token)
+      expect(verified.body).toEqual({ role: 'QA', displayName: '홍길동' })
+      expect((await acceptInvite(port, token)).status).toBe(200)
+      expect(getDb().prepare("SELECT display_name FROM users WHERE email = 'new@test.local'").get()).toEqual({ display_name: '홍길동' })
+    })
+
+    it('lets the accepting member change an admin-suggested nickname', async () => {
+      const invited = await request(port, 'POST', '/api/v1/team/invite', { email: 'new@test.local', displayName: 'Suggested Name' }, admin())
+      expect(invited.status).toBe(201)
+      expect((await acceptInvite(port, invited.body.token as string, ' My Name ')).status).toBe(200)
+      expect(getDb().prepare("SELECT display_name FROM users WHERE email = 'new@test.local'").get()).toEqual({ display_name: 'My Name' })
+    })
+
+    it('accepts a legacy invitation and falls back to the email name', async () => {
+      getDb().prepare("INSERT INTO invitations (token, email, role, expires_at) VALUES ('old-token', 'legacy@test.local', 'QA', datetime('now', '+1 day'))").run()
+      expect((await request(port, 'GET', '/api/v1/invitations/verify?token=old-token')).body).toEqual({ role: 'QA' })
+      expect((await acceptInvite(port, 'old-token')).status).toBe(200)
+      expect(getDb().prepare("SELECT display_name FROM users WHERE email = 'legacy@test.local'").get()).toEqual({ display_name: 'legacy' })
+    })
+
+    it.each([123, 'x'.repeat(101)])('refuses an invalid invitation nickname before sending mail', async (displayName) => {
+      const invited = await request(port, 'POST', '/api/v1/team/invite', { email: 'new@test.local', displayName }, admin())
+      expect(invited.status).toBe(400)
+      expect(getDb().prepare('SELECT COUNT(*) AS n FROM invitations').get()).toEqual({ n: 0 })
+      expect(sendMail).not.toHaveBeenCalled()
     })
 
     it('still creates an invitation with no address', async () => {
@@ -382,7 +413,7 @@ describe('migration 014', () => {
         { id: 4, email: 'kept@x.com' },
         { id: 5, email: 'Kept@x.com' },
       ])
-      expect(getDb().prepare('SELECT email FROM invitations').get()).toEqual({ email: 'new@x.com' })
+      expect(getDb().prepare('SELECT email, display_name FROM invitations').get()).toEqual({ email: 'new@x.com', display_name: null })
     } finally {
       closeDb()
       fs.rmSync(tmp, { recursive: true })

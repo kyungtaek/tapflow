@@ -884,6 +884,14 @@ export class SessionManager {
       ...(group[0].agentId || group[0].agentName ? { agentKey: group[0].agentId || group[0].agentName } : {}),
       platform: group[0].agentPlatform,
       resources: this.agentResources.get(group[0].agentSocket),
+      // Unlike per-viewer busy, count the viewer's own lease too. A disconnected or
+      // closing holder is not an active session, even during reconnect grace.
+      activeSessionCount: group.filter((s) =>
+        s.owner !== null &&
+        s.browserSocket !== null &&
+        s.browserSocket.readyState === WebSocket.OPEN &&
+        isAlive(s.browserSocket),
+      ).length,
       // `?? []` rather than passing the absence through: an agent that predates the field means
       // "advertises nothing", and the viewer gates on membership. Leaving it undefined would make
       // every consumer repeat the same fallback, and one of them would forget.

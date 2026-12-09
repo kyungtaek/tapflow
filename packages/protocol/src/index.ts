@@ -22,6 +22,10 @@ export interface AgentResources {
   /** The kernel's own memory pressure on the agent's Mac. Absent where the agent cannot read it (not macOS) and
    *  from agents that predate it. */
   memoryPressure?: MemoryPressure
+  /** Space available to the agent on its home filesystem, in bytes. Absent on older agents or failed samples. */
+  diskAvailableBytes?: number
+  /** Total capacity of that filesystem, in bytes. */
+  diskTotalBytes?: number
 }
 
 /**
@@ -326,6 +330,8 @@ export interface SessionInfo {
   agentKey?: string
   platform?: string
   resources?: AgentResources
+  /** Live owned sessions for this agent, including the viewer's own. Absent on older relay listings. */
+  activeSessionCount?: number
   /** What this agent implements, mirroring `AgentRegister.capabilities`.
    *
    *  It rides the listing as well as `session:joined` because the viewer has to gate controls

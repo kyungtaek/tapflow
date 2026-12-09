@@ -38,6 +38,7 @@ type Member = TeamMember
 
 const inviteSchema = z.object({
   email: z.string().email('Enter a valid email'),
+  displayName: z.string().trim().max(100, 'Nickname must be 100 characters or less'),
   role: z.string().min(1, 'Pick a role'),
 })
 type InviteData = z.infer<typeof inviteSchema>
@@ -111,7 +112,7 @@ export function TeamSettings() {
   const { register, handleSubmit, control, reset, setError, formState: { errors, isSubmitting, submitCount } } = useForm<InviteData>({
     shouldFocusError: false, // FormErrorCount focuses, once the field is described (#824)
     resolver: zodResolver(inviteSchema),
-    defaultValues: { email: '', role: 'QA' },
+    defaultValues: { email: '', role: 'QA', displayName: '' },
   })
 
   const load = () => { void queryClient.invalidateQueries({ queryKey: queryKeys.teamMembers }) }
@@ -124,7 +125,7 @@ export function TeamSettings() {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: data.email, role: data.role }),
+        body: JSON.stringify({ email: data.email, role: data.role, ...(data.displayName ? { displayName: data.displayName } : {}) }),
       })
       if (!inviteMountedRef.current) return
       // The relay refuses an address that already has an account: an invitation never changes one.
@@ -290,6 +291,11 @@ export function TeamSettings() {
                   <Label htmlFor="invite-email">Email</Label>
                   <Input id="invite-email" type="email" aria-required="true" aria-invalid={!!errors.email} aria-describedby={errors.email ? 'email-error' : undefined} {...register('email')} />
                   <FieldError id="email-error" message={errors.email?.message} />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="invite-name">Nickname <span className="text-muted-foreground text-xs">(optional)</span></Label>
+                  <Input id="invite-name" placeholder="Member's name" aria-invalid={!!errors.displayName} aria-describedby={errors.displayName ? 'invite-name-error' : undefined} {...register('displayName')} />
+                  <FieldError id="invite-name-error" message={errors.displayName?.message} />
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="invite-role">Role</Label>

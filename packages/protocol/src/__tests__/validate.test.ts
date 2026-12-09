@@ -31,6 +31,17 @@ function fail(raw: unknown) {
   return r
 }
 
+describe('resource report extension', () => {
+  const resources = { cpuPercent: 10, memUsedMB: 2000, memTotalMB: 4000, slotsAvailable: 0, slotsTotal: 1, reportedAt: 123 }
+  it('retains disk bytes, including zero available capacity, while accepting older agents', () => {
+    const old = ok({ type: 'agent:resources', resources })
+    expect(old.msg).toEqual({ type: 'agent:resources', resources })
+    const newResources = { ...resources, diskAvailableBytes: 0, diskTotalBytes: 100000000000 }
+    const fresh = ok({ type: 'agent:resources', resources: newResources })
+    expect(fresh.msg).toEqual({ type: 'agent:resources', resources: newResources })
+  })
+})
+
 describe('the door rejects what it cannot name', () => {
   // `JSON.parse` returns bare `null`, numbers and strings without throwing, and the caller reads
   // `.type` off whatever it is handed.

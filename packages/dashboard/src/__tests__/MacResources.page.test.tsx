@@ -133,6 +133,31 @@ const agent = (agentName: string, resources?: AgentResources): SessionInfo => ({
   agentName, platform: 'ios', capabilities: [], admission: { booting: false, overloaded: false, memoryRefuses: [] }, devices: [], resources,
 })
 
+describe('current host resource cards', () => {
+  it('shows newest disk capacity and the combined live sessions for just the selected host', async () => {
+    await mount()
+    await listed([
+      { ...agent('studio-mac', report({ diskAvailableBytes: 20_000_000_000, diskTotalBytes: 100_000_000_000 })), activeSessionCount: 1 },
+      { ...agent('studio-mac', report({ reportedAt: Date.now() - 10_000, diskAvailableBytes: 9_000_000_000, diskTotalBytes: 100_000_000_000 })), platform: 'android', activeSessionCount: 2 },
+      { ...agent('lab-mac', report({ diskAvailableBytes: 8_000_000_000, diskTotalBytes: 100_000_000_000 })), activeSessionCount: 9 },
+    ])
+    expect(screen.getByText('Disk available')).toBeVisible()
+    expect(screen.getByText('20 GB / 100 GB')).toBeVisible()
+    expect(screen.getByText('Active sessions')).toBeVisible()
+    expect(screen.getByText('3')).toBeVisible()
+    await listed([{ ...agent('studio-mac', report({ diskAvailableBytes: 0, diskTotalBytes: 100_000_000_000 })), activeSessionCount: 0 }])
+    expect(screen.getByText('0 GB / 100 GB')).toBeVisible()
+    expect(screen.getByText('0')).toBeVisible()
+    await listed([{ ...agent('studio-mac', report({ reportedAt: Date.now() - 30_001, diskAvailableBytes: 0, diskTotalBytes: 100_000_000_000 })), activeSessionCount: 2 }])
+    expect(screen.getByText('—')).toBeVisible()
+    expect(screen.getByText('2')).toBeVisible()
+    await listed([agent('studio-mac')])
+    expect(screen.getAllByText('—')).toHaveLength(2)
+    await listed([])
+    expect(screen.getAllByText('—')).toHaveLength(2)
+  })
+})
+
 describe('the history refreshes without the chart going blank', () => {
   it('polls on the cadence chosen for each range', () => {
     // The relay writes a row a minute, so polling faster re-fetches identical data; the long ranges

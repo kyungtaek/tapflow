@@ -67,11 +67,11 @@ export async function setFlowCapture(on: boolean): Promise<boolean> {
   return data.flowCapture
 }
 
-/** The role an invitation grants. Throws for a token the relay refuses. */
-export async function verifyInvitation(token: string): Promise<{ role: string }> {
+/** The role and optional suggested nickname an invitation grants. Throws for a token the relay refuses. */
+export async function verifyInvitation(token: string): Promise<{ role: string; displayName?: string }> {
   const res = await fetch(`/api/v1/invitations/verify?token=${token}`)
   if (!res.ok) throw new Error(`invitation refused with ${res.status}`)
-  return res.json() as Promise<{ role: string }>
+  return res.json() as Promise<{ role: string; displayName?: string }>
 }
 
 /**

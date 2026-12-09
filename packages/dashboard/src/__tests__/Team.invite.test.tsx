@@ -50,6 +50,18 @@ describe('Team — the invite link a teammate gets', () => {
   })
   afterEach(() => vi.unstubAllGlobals())
 
+  it('sends the optional nickname entered by the admin along with their email', async () => {
+    const fetchMock = stubFetch({ token: 'named', emailSent: true, inviteUrl: 'https://relay.example.com/invite?token=named' })
+    render(withQuery(<TeamSettings />))
+    await userEvent.click(await screen.findByRole('button', { name: /invite member/i }))
+    await userEvent.type(screen.getByLabelText(/email/i), 'qa@test.local')
+    await userEvent.type(screen.getByLabelText(/nickname/i), ' 홍길동 ')
+    await userEvent.click(screen.getByRole('button', { name: /generate invite link/i }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/v1/team/invite', expect.objectContaining({
+      body: JSON.stringify({ email: 'qa@test.local', role: 'QA', displayName: '홍길동' }),
+    })))
+  })
+
   it('a dialog opened and abandoned says nothing, and closes on the first press', async () => {
     // **The reported bug was a dialog one, and the regression tests for it were on a page.** Radix
     // autofocuses the first control when this dialog opens — nothing else in the app does, the four

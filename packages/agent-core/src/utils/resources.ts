@@ -1,4 +1,5 @@
 import os from 'os'
+import fs from 'node:fs/promises'
 import { execFile } from 'child_process'
 import type { MemoryPressure } from '@tapflowio/protocol'
 
@@ -71,5 +72,20 @@ export function createResourceSampler(tools: { vmStat?: string; sysctl?: string 
     return PRESSURE_LEVELS[stdout.trim()]
   }
 
-  return { getCpuPercent, getMemoryUsage, getMemoryPressure }
+  // Sample the agent's writable home volume (on macOS this is the data volume, not the
+  // sealed system volume). bavail excludes blocks unavailable to this user.
+  async function getDiskUsage(): Promise<{ diskAvailableBytes: number; diskTotalBytes: number } | undefined> {
+    try {
+      const stats = await fs.statfs(os.homedir())
+      const diskAvailableBytes = stats.bavail * stats.bsize
+      const diskTotalBytes = stats.blocks * stats.bsize
+      if (!Number.isSafeInteger(diskAvailableBytes) || diskAvailableBytes < 0 ||
+        !Number.isSafeInteger(diskTotalBytes) || diskTotalBytes <= 0 || diskAvailableBytes > diskTotalBytes) return undefined
+      return { diskAvailableBytes, diskTotalBytes }
+    } catch {
+      return undefined
+    }
+  }
+
+  return { getCpuPercent, getMemoryUsage, getMemoryPressure, getDiskUsage }
 }

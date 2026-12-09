@@ -908,9 +908,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     if (!ws || ws.readyState !== WebSocket.OPEN || this.resourcesInFlight === ws) return
     this.resourcesInFlight = ws
     try {
-      const [{ memUsedMB, memTotalMB }, memoryPressure] = await Promise.all([
+      const [{ memUsedMB, memTotalMB }, memoryPressure, diskUsage] = await Promise.all([
         this.resources.getMemoryUsage(),
         this.resources.getMemoryPressure(),
+        this.resources.getDiskUsage(),
       ])
       // A reconnect while sampling replaced the socket: this report has nowhere to go.
       if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return
@@ -926,6 +927,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           slotsTotal,
           reportedAt: Date.now(),
           memoryPressure,
+          ...diskUsage,
         },
       })
     } finally {
